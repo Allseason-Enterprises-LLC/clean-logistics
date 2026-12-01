@@ -20,6 +20,7 @@ import { attachKitBarcode } from './kit-barcode-attach';
 import { lookupSkuMapping } from './fba-orchestrator';
 import { createShipHeroPurchaseOrder } from './shiphero-inbound';
 import { buildShipHeroOrderNumber } from './order-naming';
+import { buildTikTokShipTo, tiktokFcCode, type Cin7Location } from './tiktok-ship-to';
 
 const CIN7_BASE_URL = 'https://inventory.dearsystems.com/ExternalApi/v2';
 
@@ -621,7 +622,7 @@ function isEligibleTransferStatus(status: string, allowedStatuses: string[]): bo
   return allowedStatuses.includes(normalizeStatus(status));
 }
 
-function buildShipHeroTransferOrderInput(transfer: CIN7TransferOrder): ShipHeroTransferOrderInput {
+function buildShipHeroTransferOrderInput(transfer: CIN7TransferOrder, shipTo?: ShipHeroTransferOrderInput['shippingAddress']): ShipHeroTransferOrderInput {
   const externalOrderId = `cin7-transfer:${transfer.id}`;
   // Descriptive, warehouse-facing order number: AMZ_CN-CAP-SAFFRON-60CT_TR-00477.
   // Derived from destination + line items; CIN7 `Reference` overrides it.
@@ -638,7 +639,7 @@ function buildShipHeroTransferOrderInput(transfer: CIN7TransferOrder): ShipHeroT
   // ShipHero work order by the time this order exists — the note has nothing
   // to add (Weston, 2026-10-08).
   const notes = [
-    'CIN7 transfer order → Amazon FBA.',
+    tiktokFcCode(transfer.destinationName) ? 'CIN7 transfer order → TikTok FBT.' : 'CIN7 transfer order → Amazon FBA.',
     `Transfer #: ${transfer.transferNumber}`,
     transfer.sourceName ? `Source: ${transfer.sourceName}` : null,
     transfer.destinationName ? `Destination: ${transfer.destinationName}` : null,
@@ -664,7 +665,8 @@ function buildShipHeroTransferOrderInput(transfer: CIN7TransferOrder): ShipHeroT
       ...(line.lot ? { lot: line.lot } : {}),
       ...(line.lotExpiry ? { lotExpiry: line.lotExpiry } : {}),
     })),
-    shippingAddress: {
+    // TikTok FC transfers ship to the FC (Ryan 2026-11-30: the warehouse typed this by hand per order).
+    shippingAddress: shipTo ?? {
       first_name: 'ASE',
       last_name: 'Warehouse',
       company: 'Allseason Enterprises LLC',
@@ -766,6 +768,8 @@ export async function syncCIN7LasVegasTransferOrders(
   // makes NO more CIN7 calls (the key is shared account-wide; hammering it only
   // hurts the other integrations). Untouched transfers are listed in errors.
   let cin7RateLimited: string | null = null;
+  // CIN7 locations (FC addresses), fetched at most once per run and only when a TikTok order is created.
+  let cin7Locations: Cin7Location[] | null = null;
   const cin7Stats = () => ({
     cin7_calls: cin7.meter!.calls,
     cin7_rate_limited: cin7.meter!.rateLimited,
@@ -934,10 +938,26 @@ export async function syncCIN7LasVegasTransferOrders(
           created++;
         } else {
           // OUTBOUND (→ FBA or unknown destination): create a ShipHero Order
+          // TikTok FC → ship-to = the FC address from the CIN7 location. Any gap keeps the old Vegas
+          // ship-to (the warehouse enters it as before) and is reported in errors — never blocks the order.
+          let shipTo: ShipHeroTransferOrderInput['shippingAddress'] | undefined;
+          if (tiktokFcCode(transfer.destinationName)) {
+            try {
+              if (!cin7Locations) {
+                const locResp = await executeCIN7Request<{ LocationList?: Cin7Location[] }>('/ref/location', { Limit: '500' }, cin7);
+                cin7Locations = locResp?.LocationList ?? [];
+              }
+              const st = buildTikTokShipTo(transfer.destinationName || '', cin7Locations);
+              if (st.ok) shipTo = st.address;
+              else errors.push(`Transfer ${transfer.transferNumber}: TikTok ship-to not set (${st.reason}) — warehouse must enter the FC address`);
+            } catch (locErr) {
+              errors.push(`Transfer ${transfer.transferNumber}: TikTok ship-to not set (CIN7 locations: ${locErr instanceof Error ? locErr.message : 'unknown'}) — warehouse must enter the FC address`);
+            }
+          }
           const result = await createShipHeroOrderFromCIN7Transfer({
             credentials: shipHeroWarehouse.credentials,
             warehouseName: shipHeroWarehouse.name,
-            input: buildShipHeroTransferOrderInput(transfer),
+            input: buildShipHeroTransferOrderInput(transfer, shipTo),
             cin7DestinationName: transfer.destinationName || undefined,
           });
 
