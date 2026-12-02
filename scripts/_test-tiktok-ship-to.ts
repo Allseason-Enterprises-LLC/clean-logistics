@@ -45,6 +45,8 @@ ok('Bldg # goes to Address 2 (FC12_HOU3 "Bldg 1")', c.ok && c.address.address2 =
 const d = buildTikTokShipTo('TikTok Warehouse - FC14_EWR4', locs);
 ok('leading-zero zip kept (07064)', d.ok && d.address.zip === '07064', d);
 ok('two-word state → code (New Jersey → NJ)', d.ok && d.address.state === 'NJ' && d.address.last_name === 'TikTok NJ', d);
+const z = buildTikTokShipTo('TikTok Warehouse - FC13_EWR3', [L('TikTok Warehouse - FC13_EWR3', '400 Fairway Ln', '', 'Old Bridge', 'New Jersey', '8857')]);
+ok('zip that lost its leading zero (CIN7 "8857") → 08857', z.ok && z.address.zip === '08857', z);
 
 // failures keep the old Vegas ship-to (caller) and say why
 ok('generic "TikTok Warehouse" (Option A, pre-FC) → not ok', !buildTikTokShipTo('TikTok Warehouse', locs).ok);

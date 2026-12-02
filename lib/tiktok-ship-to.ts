@@ -50,7 +50,10 @@ export function buildTikTokShipTo(destinationName: string, locations: Cin7Locati
   if (!fc) return { ok: false, reason: `no FC code in destination '${destinationName}'` };
   const loc = locations.find((l) => String(l.Name).trim().toLowerCase() === destinationName.trim().toLowerCase());
   if (!loc) return { ok: false, reason: `CIN7 location '${destinationName}' not found` };
-  const a1 = String(loc.AddressLine1 ?? '').trim(), city = String(loc.AddressCitySuburb ?? '').trim(), zip = String(loc.AddressZipPostCode ?? '').trim();
+  const a1 = String(loc.AddressLine1 ?? '').trim(), city = String(loc.AddressCitySuburb ?? '').trim();
+  // US zips are 5 digits. Spreadsheet imports drop the leading zero (12 NJ FCs came in as '8857', 2026-12-01).
+  const zipRaw = String(loc.AddressZipPostCode ?? '').trim();
+  const zip = /^\d{3,4}$/.test(zipRaw) ? zipRaw.padStart(5, '0') : zipRaw;
   const st = stateCode(loc.AddressStateProvince);
   const missing = [!a1 && 'address', !city && 'city', !st && `state ('${loc.AddressStateProvince ?? ''}')`, !zip && 'zip'].filter(Boolean);
   if (missing.length) return { ok: false, reason: `CIN7 location '${destinationName}' missing ${missing.join(', ')}` };
