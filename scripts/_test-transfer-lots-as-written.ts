@@ -87,7 +87,7 @@ ok('top-up fire sends ONLY the missing items', /items: topUp\.items/.test(branch
 ok('top-up throttled by shouldRetryNow', /shouldRetryNow\(row\)/.test(branch));
 ok('dry run never fires or alerts', /if \(!options\.dryRun\)/.test(branch) && /!options\.dryRun && \(topUp\.kind === 'over'/.test(branch));
 ok('every non-whole partial outcome is ledgered (skipped.push) or counted as a fire', (branch.match(/result\.skipped\.push\(/g) || []).length >= 2 && /result\.reFired\+\+/.test(branch));
-ok('first-time re-fire also carries lots', /const fbaItems = toLotItems\(items\.map/.test(rec));
+ok('first-time re-fire also carries lots', /(const|let) fbaItems = toLotItems\(items\.map/.test(rec));
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURE(S)'}`);
 if (fails) process.exitCode = 1;

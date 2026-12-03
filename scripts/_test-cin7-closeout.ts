@@ -62,6 +62,14 @@ ok('human-confirmed shipped lot clears the lot-name hold (TR-00821)', conf.actio
 const badConf = decideCloseout({ ...base(), cin7Lines: [{ sku: SKU, qty: 200, productId: 'p1', comments: 'lot 0426355' }], lotsConfirmed: ['0426355'] });
 ok('🔴 confirmation naming a lot we did NOT ship does not clear the hold', badConf.action === 'hold');
 
+// Weston 2026-12-03 one-time exception (12/02 fix list): any shipped lot OK at correct quantity
+const anyOk = decideCloseout({ ...base(), cin7Lines: [{ sku: SKU, qty: 200, productId: 'p1', comments: 'lot 0426355' }], anyShippedLotApproved: true, shipheroLots: [{ sku: SKU, lot: '0426354', expiry: '2028-05-31', qty: 200 }] });
+ok('one-time any-lot approval clears ONLY the lot-name hold; CIN7 completes on the shipped lot', anyOk.action === 'complete' && anyOk.lines[0].lot === '0426354' && anyOk.lines[0].qty === 200);
+const anyShort = decideCloseout({ ...base(), cin7Lines: [{ sku: SKU, qty: 200, productId: 'p1', comments: 'lot 0426355' }], anyShippedLotApproved: true, shipheroShippedBySku: { [SKU]: 150 } });
+ok('🔴 any-lot approval NEVER bypasses quantity (shipped 150 of 200 → hold)', anyShort.action === 'hold');
+const noFlag = decideCloseout({ ...base(), cin7Lines: [{ sku: SKU, qty: 200, productId: 'p1', comments: 'lot 0426355' }] });
+ok('without the approval the lot-name hold is unchanged', noFlag.action === 'hold');
+
 const MS = 'CN-DRP-MENSSUPPOR-2OZ';
 const hy = decideCloseout({ ...base(), cin7Lines: [{ sku: MS, qty: 1710, productId: 'p7', comments: 'pick from A-aisle bins only, do not allocate from B bins, lot TN061526-N19, expires 06/30/2028' }], shipheroShippedBySku: { [MS]: 1710 },
   lots: [{ sku: MS, lot: 'TN061526-N19', expiry: '2028-06-30', units: 1710, amazonStatus: 'IN_TRANSIT' }] });

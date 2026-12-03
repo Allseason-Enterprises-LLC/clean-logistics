@@ -11,6 +11,7 @@ import { createShipHeroOrderFromCIN7Transfer } from './shiphero-orders';
 import { fireFbaAutoSubmit, isFbaDestination, type FbaHandoffInput } from './cin7-fba-handoff';
 import { readCin7LineLot, readCin7LineExpiry, toLotItems } from './transfer-lots';
 import { applyKitWorkOrderGate, buildWorkOrdersDigestNotice, type WorkOrderState } from './kit-work-order-gate';
+import { useFloorSelection, markFloorSelectionRow, parkForLotConfirmation } from './floor-lot-confirm';
 import { applyPreflightGate } from './fba-preflight-gate';
 import { gatherPreflightFacts, hasPriorFbaShipmentRow } from './fba-preflight-facts';
 import { autoResolveAmazonSku } from './amazon-auto-map';
@@ -989,6 +990,7 @@ export async function syncCIN7LasVegasTransferOrders(
             // reconciler refuses to fire them until the WO is COMPLETED and
             // api/cron/poll-work-orders flips that flag. One fire path.
             let gated = false;
+            let kitGated = false;
             try {
               const gate = await applyKitWorkOrderGate(
                 {
@@ -999,6 +1001,8 @@ export async function syncCIN7LasVegasTransferOrders(
                   collectNotice: (item) => pendingWorkOrderNotices.push(item),
                   resolveIdentity: resolveKitProductIdentity,
                   attachBarcode: (a) => attachKitBarcode(shipHeroWarehouse.credentials.accessToken, a),
+                  // Pilot 'kits'/'all' or canary: the kit WO also carries CONFIRM LOTS.
+                  confirmLots: useFloorSelection(transfer.transferNumber, true),
                 },
                 {
                   ...transfer,
@@ -1008,6 +1012,7 @@ export async function syncCIN7LasVegasTransferOrders(
                 }
               );
               gated = gate.gated;
+              kitGated = gate.gated;
               if (gated) {
                 workOrdersCreated++;
                 console.log(
@@ -1085,8 +1090,40 @@ export async function syncCIN7LasVegasTransferOrders(
               }
             }
 
+            // ── FLOOR LOT SELECTION (Weston-approved proposal, 2026-12-02) ──
+            //    Behind FBA_FLOOR_LOT_SELECTION (default 'off' → unchanged).
+            //    Kit transfers (pilot 'kits'): the kit WO already parks the
+            //    row; mark it so the reconciler labels the floor's lots after
+            //    the WO completes. Others ('all' / canary list): park behind a
+            //    CONFIRM LOTS work order instead of queueing the handoff now.
+            //    Fail CLOSED: an error here does NOT fall back to old labels.
+            const kitParked = kitGated;
+            if (useFloorSelection(transfer.transferNumber, kitParked)) {
+              try {
+                if (kitParked) {
+                  await markFloorSelectionRow(supabase, transfer.id, transfer.destinationName || '');
+                  console.log(`[confirm-lots] ${transfer.transferNumber}: kit work order also carries CONFIRM LOTS — labels follow the floor's selection`);
+                } else if (!gated) {
+                  const st = await parkForLotConfirmation(
+                    { supabase, shipheroToken: shipHeroWarehouse.credentials.accessToken, sendTelegram },
+                    { id: transfer.id, transferNumber: transfer.transferNumber, destinationName: transfer.destinationName, lines: transfer.lines.map((l) => ({ sku: l.sku, quantity: l.quantity })), shipheroOrderNumber: result.shipheroOrderNumber ?? result.orderNumber ?? null },
+                  );
+                  workOrdersCreated++;
+                  gated = true;
+                  console.log(`[confirm-lots] ${transfer.transferNumber}: parked behind CONFIRM LOTS work order ${st.ids.join(',')} — FBA handoff NOT queued`);
+                }
+              } catch (clErr) {
+                const msg = clErr instanceof Error ? clErr.message : String(clErr);
+                errors.push(`Transfer ${transfer.transferNumber}: confirm-lots gate failed — ${msg}`);
+                await supabase.from('cin7_transfer_shiphero_orders').update({
+                  last_fba_handoff_status: 'work_order_failed',
+                  last_fba_handoff_detail: `${new Date().toISOString().slice(0, 16)}: CONFIRM LOTS work order could not be created — ${msg}`.slice(0, 500),
+                }).eq('cin7_transfer_id', transfer.id).eq('cin7_destination', transfer.destinationName || '');
+                gated = true;
+              }
+            }
+
             if (!gated) {
-              // Lots AS WRITTEN on the CIN7 lines (lib/transfer-lots.ts):
               // auto-submit labels exactly these lots instead of re-running
               // FEFO. Lines with no lot fall back to FEFO as before.
               pendingFbaHandoffs.push({

@@ -79,6 +79,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Use only on an explicit operator decision (slow mover whose whole position
     // is going to Amazon). Propagates through self-chained runs.
     const includePickable = req.body.include_pickable === true;
+    // 'floor' = items carry the lots the warehouse selected in ShipHero
+    // (lib/floor-lot-confirm). Propagates through self-chained runs.
+    const lotSource: 'floor' | undefined = req.body.lot_source === 'floor' ? 'floor' : undefined;
 
     if (!cin7_transfer_number || !items?.length) {
       return res.status(400).json({
@@ -188,7 +191,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       // lot-tracked stock fall back to a single "lot" using the legacy earliest
       // expiration (unchanged behavior).
       let lotPlan: LotAllocation[];
-      if (!productData.isKit) {
+      // Floor lot selection (2026-12-02): a virtual kit (-R1 1:1 wrapper) is
+      // picked as its component lot; getLotBreakdown resolves kit availability
+      // through components, so honour the floor's lot for kits too — ONLY for
+      // lot_source 'floor' runs, so every other transfer behaves as before.
+      if (!productData.isKit || (lotSource === 'floor' && item.lot)) {
         let lots = await getLotBreakdown(shipheroToken, item.sku, { includePickable });
         // Optional explicit lot targeting (added 2026-08-20 for supplemental
         // label runs like TR-00306/TR-00325): when the caller passes
@@ -720,7 +727,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${process.env.CRON_SECRET}`,
             },
-            body: JSON.stringify({ cin7_transfer_number, items: mergedItems, chain_depth: chainDepth + 1, ...(includePickable ? { include_pickable: true } : {}) }),
+            body: JSON.stringify({ cin7_transfer_number, items: mergedItems, chain_depth: chainDepth + 1, ...(includePickable ? { include_pickable: true } : {}), ...(lotSource ? { lot_source: lotSource } : {}) }),
           }).then(
             (r) => console.log(`[fba-auto] Chained invocation returned ${r.status}`),
             (e) => console.warn(`[fba-auto] Chained invocation fetch error: ${e?.message}`)

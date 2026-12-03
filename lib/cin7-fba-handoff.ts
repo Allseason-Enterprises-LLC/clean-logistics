@@ -21,6 +21,8 @@ export interface FbaTransferItem {
 export interface FbaHandoffInput {
   cin7TransferNumber: string;
   items: FbaTransferItem[];
+  /** 'floor' = items are the warehouse's ShipHero lot selection (honoured for virtual kits too). */
+  lotSource?: 'floor';
 }
 
 /**
@@ -190,6 +192,7 @@ async function triggerFbaAutoSubmit(input: FbaHandoffInput): Promise<void> {
       quantity: i.quantity,
       ...(i.lot ? { lot: i.lot } : {}),
     })),
+    ...(input.lotSource ? { lot_source: input.lotSource } : {}),
   };
 
   console.log(

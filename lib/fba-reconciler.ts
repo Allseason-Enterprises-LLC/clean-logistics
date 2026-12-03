@@ -25,7 +25,9 @@ import { applyPreflightGate, clearMarketingHold, type PreflightGateResult } from
 import { gatherPreflightFacts, hasPriorFbaShipmentRow } from './fba-preflight-facts';
 import { sendTelegram as sendFbaTelegram, sendTelegramMarkdown } from './fba-post-process';
 import { autoResolveAmazonSku } from './amazon-auto-map';
-import { getShipHeroToken } from './shiphero-product-data';
+import { getShipHeroToken, getShipHeroProductData } from './shiphero-product-data';
+import { isFloorSelectionRow, decideFloorFire, buildSelectionHoldNotice, type FloorFireDecision } from './floor-lot-confirm';
+import { fetchOrderSelection } from './floor-lot-selection';
 import { attemptTransportRecovery } from './fba-transport-recovery';
 import { callAmazonSpApi } from './amazon-sp-api-client';
 import { fetchCIN7TransferDetail, extractDetailLines } from './cin7-transfer-sync';
@@ -798,6 +800,72 @@ async function resolveMappingWith(db: SupabaseClient, cin7Sku: string): Promise<
 /** Live preflight for a bridge row: same gate the sync uses. Fail CLOSED on
  *  error (return a synthetic 'floor' hold with no WO so the row is skipped and
  *  the error is in the ledger, rather than firing blind). */
+/**
+ * Floor lot selection — live decision for a lot_selection_mode='floor' row.
+ * Reads the ShipHero order history + case quantity + virtual-kit components.
+ */
+export async function liveFloorDecision(db: SupabaseClient, row: any): Promise<FloorFireDecision> {
+  const lines: Array<{ sku: string; quantity: number }> = (row.request_payload?.partnerLineItems ?? []).map((l: any) => ({ sku: String(l.sku), quantity: Number(l.quantity) || 0 }));
+  try {
+    const token = await getShipHeroToken(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, process.env.SHIPHERO_WAREHOUSE_ID || '22e17170-af72-4bf8-b77c-d73c86b06765');
+    const { data } = await db.from('cin7_transfer_shiphero_orders').select('shiphero_order_id').eq('id', row.id).maybeSingle();
+    const orderId = (data as any)?.shiphero_order_id;
+    if (!orderId) return { action: 'unknown', detail: 'no ShipHero order id on the bridge row' };
+    return await decideFloorFire({
+      orderedLines: lines,
+      readHistory: async () => (await fetchOrderSelection(token, orderId)).history,
+      caseQty: async (sku) => (await getShipHeroProductData(token, sku))?.casePack?.caseQuantity ?? null,
+      kitComponents: (sku) => shipheroKitComponents(token, sku),
+    });
+  } catch (e: any) {
+    return { action: 'unknown', detail: `floor selection check failed: ${String(e?.message || e).slice(0, 160)}` };
+  }
+}
+
+/** ONE floor message per distinct (invalid) selection; state on request_payload.floor_hold. */
+async function holdForSelectionOnce(db: SupabaseClient, row: any, fl: Extract<FloorFireDecision, { action: 'hold' }>): Promise<void> {
+  const prev = row.request_payload?.floor_hold;
+  const onlyNoSelection = fl.issues.every((i) => i.code === 'NO_SELECTION');
+  // "No selection yet" is the normal state while the work order is open — the
+  // WO notice already told the floor what to do. Only say something when the
+  // floor has completed the WO (row released) and still nothing is selected.
+  const woDone = readWorkOrderState(row.request_payload)?.status === 'COMPLETED';
+  if (prev?.key === fl.key) return;
+  if (onlyNoSelection && !woDone) return;
+  let notified = false;
+  try {
+    notified = await sendFbaTelegram(buildSelectionHoldNotice({ orderNumber: row.shiphero_order_number || row.cin7_transfer_number, transfer: row.cin7_transfer_number, issues: fl.issues }));
+  } catch { notified = false; }
+  const { data } = await db.from('cin7_transfer_shiphero_orders').select('request_payload').eq('id', row.id).maybeSingle();
+  const rp = (data as any)?.request_payload ?? row.request_payload ?? {};
+  await db.from('cin7_transfer_shiphero_orders').update({
+    request_payload: { ...rp, floor_hold: { key: notified ? fl.key : null, at: new Date().toISOString(), codes: fl.issues.map((i) => i.code), detail: fl.detail.slice(0, 400) } },
+    last_fba_handoff_status: 'awaiting_work_order',
+    last_fba_handoff_detail: `${new Date().toISOString().slice(0, 16)}: floor lot selection needs a correction — ${fl.detail}`.slice(0, 500),
+  }).eq('id', row.id);
+}
+
+/** Record exactly which selection was labelled (audit + post-label change alert). */
+async function recordFiredSelection(db: SupabaseClient, row: any, fl: Extract<FloorFireDecision, { action: 'fire' }>): Promise<void> {
+  try {
+    const { data } = await db.from('cin7_transfer_shiphero_orders').select('request_payload').eq('id', row.id).maybeSingle();
+    const rp = (data as any)?.request_payload ?? row.request_payload ?? {};
+    await db.from('cin7_transfer_shiphero_orders').update({ request_payload: { ...rp, floor_labelled: { key: fl.key, at: new Date().toISOString(), items: fl.items } } }).eq('id', row.id);
+  } catch (e: any) { console.warn(`[reconciler] ${row.cin7_transfer_number}: could not record fired selection (non-fatal): ${e?.message || e}`); }
+}
+
+/** Virtual-kit components (for -R1 1:1 wrappers). null = not a kit. Throws on read error. */
+async function shipheroKitComponents(token: string, sku: string): Promise<Array<{ sku: string; quantity: number }> | null> {
+  for (let i = 0; i < 5; i++) {
+    const j: any = await fetch('https://public-api.shiphero.com/graphql', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ query: `{ product(sku: "${sku}") { data { kit kit_components { sku quantity } } } }` }) }).then((r) => r.json());
+    if (/"code":\s*30/.test(JSON.stringify(j?.errors ?? ''))) { await new Promise((r) => setTimeout(r, 12_000)); continue; }
+    if (j?.errors?.length) throw new Error(`ShipHero product ${sku}: ${JSON.stringify(j.errors).slice(0, 160)}`);
+    const p = j?.data?.product?.data;
+    return p?.kit ? (p.kit_components ?? []).map((c: any) => ({ sku: String(c.sku), quantity: Number(c.quantity) || 1 })) : null;
+  }
+  throw new Error(`ShipHero product ${sku}: code:30 credits exhausted`);
+}
+
 export async function livePreflight(db: SupabaseClient, row: any): Promise<PreflightGateResult | null> {
   const lines: Array<{ sku: string; quantity: number }> = Array.isArray(row.request_payload?.partnerLineItems)
     ? row.request_payload.partnerLineItems.map((l: any) => ({ sku: String(l.sku), quantity: Number(l.quantity) || 0 }))
@@ -842,6 +910,8 @@ export async function reconcileFbaHandoffs(
     /** Re-run preflight for a row at the fire decision. Default = live gate;
      *  pass `null` to disable (tests of unrelated paths). */
     preflight?: ((row: any) => Promise<PreflightGateResult | null>) | null;
+    /** Floor lot selection decision for lot_selection_mode='floor' rows (tests inject). */
+    floorSelection?: (row: any) => Promise<FloorFireDecision>;
   } = {}
 ): Promise<ReconcileResult> {
   const startedAt = Date.now();
@@ -850,6 +920,7 @@ export async function reconcileFbaHandoffs(
     readCin7Status: options.readCin7Status,
     readCin7Transfer: options.readCin7Transfer,
     preflight: options.preflight === null ? undefined : (options.preflight ?? ((row: any) => livePreflight(db, row))),
+    floorSelection: options.floorSelection,
   };
   const result: ReconcileResult = {
     scanned: 0,
@@ -1060,7 +1131,24 @@ export async function reconcileFbaHandoffs(
 
       // Lots as written (bridge rows synced after 2026-10-26 carry them; older
       // rows have none and fall back to FEFO exactly as before).
-      const fbaItems = toLotItems(items.map((it: any) => ({ sku: it.sku, quantity: it.quantity, lot: it.lot ?? null })));
+      let fbaItems = toLotItems(items.map((it: any) => ({ sku: it.sku, quantity: it.quantity, lot: it.lot ?? null })));
+
+      // ── FLOOR LOT SELECTION (2026-12-02, Weston-approved). Rows parked at
+      //    sync with lot_selection_mode='floor' are labelled on the floor's
+      //    LATEST ShipHero selection — never the CIN7 comment lot, never
+      //    FEFO. Invalid/missing → hold + ONE floor message per distinct
+      //    selection. Unreadable → skip this tick, say nothing.
+      if (isFloorSelectionRow(row.request_payload)) {
+        const fl = await (deps.floorSelection ?? ((r: any) => liveFloorDecision(db, r)))(row);
+        if (fl.action !== 'fire') {
+          result.skipped.push({ transfer: row.cin7_transfer_number, reason: fl.action === 'hold' ? 'awaiting_lot_selection' : 'lot_selection_unreadable', detail: fl.detail.slice(0, 300) });
+          if (fl.action === 'hold' && !options.dryRun) await holdForSelectionOnce(db, row, fl);
+          continue;
+        }
+        fbaItems = fl.items;
+        console.log(`[reconciler] ${row.cin7_transfer_number}: labelling the floor's selection — ${fl.detail}`);
+        if (!options.dryRun) await recordFiredSelection(db, row, fl);
+      }
 
       console.log(
         `[reconciler] Re-firing FBA handoff for ${row.cin7_transfer_number} ` +
@@ -1079,6 +1167,7 @@ export async function reconcileFbaHandoffs(
           await fireFbaAutoSubmit({
             cin7TransferNumber: row.cin7_transfer_number,
             items: fbaItems,
+            ...(isFloorSelectionRow(row.request_payload) ? { lotSource: 'floor' as const } : {}),
           });
         } catch (err: any) {
           console.warn(

@@ -23,6 +23,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { isKitTransfer, type KitTransferVerdict } from './kit-detection';
 import { createAssemblyWorkOrder, getNonPickableBulkUnits } from './shiphero-work-orders';
 import { resolveKitProductIdentity, renderBarcodePng, extractAsin, type KitProductIdentity } from './kit-product-identity';
+import { buildConfirmLotsStep } from './floor-lot-selection';
 
 /** ShipHero GRAPH id for Clean Nutra LV (Warehouse:135872) — the UUID in
  *  SHIPHERO_WAREHOUSE_ID is OUR id and work_order_create rejects it. */
@@ -62,6 +63,8 @@ export interface WorkOrderState {
   barcode_url?: string | null;
   /** which rule gated it — for the ledger / debugging */
   reason: string;
+  /** Floor lot selection: this WO also carries the CONFIRM LOTS step. */
+  confirm_lots?: boolean;
 }
 
 export interface GateResult {
@@ -93,6 +96,8 @@ export interface GateDeps {
   resolveIdentity?: typeof resolveKitProductIdentity;
   /** Render + upload + attach the barcode to the ShipHero order. Fail-open. */
   attachBarcode?: (args: { identity: KitProductIdentity; orderNumber: string; transferNumber: string; shipheroOrderId?: string | null }) => Promise<string | null>;
+  /** Floor lot selection: append the CONFIRM LOTS step to the kit WO + notice. */
+  confirmLots?: boolean;
   now?: () => Date;
 }
 
@@ -147,6 +152,13 @@ export function buildWorkOrderCreatedNotice(state: WorkOrderState, transferNumbe
   }
   L.push(`3. Apply the <b>Amazon Transparency</b> sticker to each pack <b>if this product is enrolled</b> (codes come from the Transparency program)`);
   L.push(`4. Put finished packs in a <b>non-pickable bulk bin</b>`);
+  if (state.confirm_lots) {
+    L.push(`5. Move the order to <b>Ready to Pick</b> and select the lots and locations you will ship (full quantity, bulk A- locations only)`);
+    L.push(`6. Mark work order <code>${woIds}</code> <b>Complete</b> in ShipHero`);
+    L.push('');
+    L.push(`⚠️ The FBA shipment and labels are <b>not</b> created until the work order is marked Complete. Labels are then made for exactly the lots selected and post here automatically.`);
+    return L.join('\n');
+  }
   L.push(`5. Mark work order <code>${woIds}</code> <b>Complete</b> in ShipHero`);
   L.push('');
   L.push(`⚠️ The FBA shipment and shipping labels are <b>not</b> created until the work order is marked Complete. Once it is, labels post here automatically within ~15 min.`);
@@ -255,6 +267,9 @@ export async function applyKitWorkOrderGate(
       transferNumber: transfer.transferNumber, orderNumber: transfer.shipheroOrderNumber, kitSku: line.sku, qty: line.quantity,
       packCount: r?.packCount ?? null, amazonMsku: line.amazonSku,
     });
+    // Floor lot selection pilot: the kit WO also carries CONFIRM LOTS, so the
+    // floor still has ONE work order per transfer (proposal §5 step 2).
+    if (deps.confirmLots) text.instructions += `\n\n` + buildConfirmLotsStep(transfer.shipheroOrderNumber || transfer.transferNumber);
     const wo = await create(deps.shipheroToken, {
       warehouseId: SHIPHERO_LV_WAREHOUSE_GRAPH_ID,
       customerAccountId: SHIPHERO_CUSTOMER_ACCOUNT_ID,
@@ -275,6 +290,7 @@ export async function applyKitWorkOrderGate(
     type: createdType, ids, status: 'IN_PROGRESS', created_at: nowIso, completed_at: null, last_nudge_at: null,
     kit_sku: first!.sku, kit_qty: first!.qty, order_number: transfer.shipheroOrderNumber ?? null,
     pack_count: first!.pack ?? null, amazon_msku: first!.msku ?? null, reason: first!.reason,
+    ...(deps.confirmLots ? { confirm_lots: true } : {}),
   };
 
   // Product identity + barcode for the kitting instructions. FAIL-OPEN: any

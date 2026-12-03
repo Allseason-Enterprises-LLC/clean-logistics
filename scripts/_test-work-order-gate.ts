@@ -215,7 +215,7 @@ async function main() {
   ok('CIN7 Reference override flows through verbatim (order-naming escape hatch)', buildWorkOrderText({ transferNumber: 'TR-1', orderNumber: 'AMZ_SPLIT-B_00001', kitSku: 'S', qty: 1 }).name.startsWith('AMZ_SPLIT-B_00001 ·'));
   const sync2 = fs.readFileSync(path.join(__dirname, '../lib/cin7-transfer-sync.ts'), 'utf8');
   ok('sync passes result.shipheroOrderNumber into the gate', /shipheroOrderNumber: result\.shipheroOrderNumber/.test(sync2));
-  const gateCall = sync2.slice(sync2.indexOf('applyKitWorkOrderGate('), sync2.indexOf('applyKitWorkOrderGate(') + 900);
+  const gateCall = sync2.slice(sync2.indexOf('applyKitWorkOrderGate('), sync2.indexOf('applyKitWorkOrderGate(') + 1200);
   ok('sync wires the REAL sendTelegram into the gate', /sendTelegram,/.test(gateCall) && sync2.includes("import { sendTelegram } from './fba-post-process'"));
   ok('sync wires identity resolution + barcode attach + CIN7 Reference into the gate', /resolveIdentity: resolveKitProductIdentity/.test(gateCall) && /attachBarcode:/.test(gateCall) && /reference: \(transfer\.raw as any\)\?\.Reference/.test(gateCall));
   ok('readWorkOrderState(null payload) -> null', readWorkOrderState(null) === null && readWorkOrderState({}) === null);

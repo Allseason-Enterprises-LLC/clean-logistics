@@ -160,7 +160,10 @@ export async function pollWorkOrders(deps: PollerDeps): Promise<PollResult> {
             }
           }
           if (!pf || !pf.gated) {
-            await deps.sendTelegram(`✅ <b>${label}</b>: work order ${woIds} is complete (${spec}). FBA labels will post here automatically within ~15 minutes.`);
+            const floorLots = row.request_payload?.lot_selection_mode === 'floor';
+            await deps.sendTelegram(floorLots
+              ? `✅ <b>${label}</b>: work order ${woIds} is complete (${spec}). FBA labels will be made for <b>exactly the lots selected for picking</b> on the order and post here automatically within ~15–30 minutes. If lots are not selected yet, please select them now (full quantity, bulk A- locations only).`
+              : `✅ <b>${label}</b>: work order ${woIds} is complete (${spec}). FBA labels will post here automatically within ~15 minutes.`);
           } else if (pf.hold === 'retry') {
             // ShipHero read failed — data UNKNOWN, not missing. Do not tell the
             // floor something is still needed; the reconciler re-checks next tick.

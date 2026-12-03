@@ -46,6 +46,15 @@ export interface CloseoutFacts {
   shipheroLots?: Array<{ sku: string; lot: string; expiry: string | null; qty: number }>;
   /** Human lot confirmation recorded on the bridge row (request_payload.cin7_closeout_lot_confirmed.lots). */
   lotsConfirmed?: string[] | null;
+  /**
+   * One-time owner exception (Weston, 2026-12-03, for the transfers already on
+   * the 12/02 lot fix list): "ship other lots so long as it's the correct
+   * quantity of the SKU — don't do this again". Skips ONLY the CIN7-comment
+   * lot-name check; every quantity check (CIN7 ordered == ShipHero shipped ==
+   * lot units) still applies, and CIN7 is completed with ShipHero's shipped lots.
+   * Set per transfer at request_payload.cin7_closeout_lot_confirmed.any_shipped_lot.
+   */
+  anyShippedLotApproved?: boolean;
   coverageWhole: boolean | null;        // request_payload.coverage.whole, null if never computed
   lots: CloseoutLot[];                  // active fba_shipments rows
 }
@@ -109,7 +118,7 @@ export function decideCloseout(f: CloseoutFacts): CloseoutDecision {
     // A person confirmed which lot physically shipped (TR-00821, Ryan 11/23: "shipped lot 0426352").
     // Only accepted when every confirmed lot is one we actually shipped — never an arbitrary lot.
     const conf = (f.lotsConfirmed ?? []).map((x) => String(x).toUpperCase());
-    const confirmedOk = conf.length > 0 && shippedLots.every((s) => conf.includes(s));
+    const confirmedOk = (conf.length > 0 && shippedLots.every((s) => conf.includes(s))) || f.anyShippedLotApproved === true;
     if (!confirmedOk && !named.some((n) => shippedLots.includes(n))) {
       return { action: 'hold', reason: `${line.sku}: CIN7 line names lot ${named.join('/')} but shipped lot(s) ${shippedLots.join('/')} — confirm which is right before completing` };
     }
@@ -219,6 +228,7 @@ export async function gatherCloseoutFacts(db: SupabaseClient, shToken: string, b
     shipheroFulfilled, shipheroShippedBySku, shipheroShipDate,
     shipheroLots: [...shipheroLotMap.values()],
     lotsConfirmed: bridgeRow.request_payload?.cin7_closeout_lot_confirmed?.lots ?? null,
+    anyShippedLotApproved: bridgeRow.request_payload?.cin7_closeout_lot_confirmed?.any_shipped_lot === true,
     coverageWhole: bridgeRow.request_payload?.coverage?.whole ?? null,
     lots,
   };
