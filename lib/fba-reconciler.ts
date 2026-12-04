@@ -854,6 +854,26 @@ async function recordFiredSelection(db: SupabaseClient, row: any, fl: Extract<Fl
   } catch (e: any) { console.warn(`[reconciler] ${row.cin7_transfer_number}: could not record fired selection (non-fatal): ${e?.message || e}`); }
 }
 
+function isTerminalWo(s: string | null | undefined): boolean {
+  const u = String(s || '').toUpperCase();
+  return u === 'CANCELED' || u === 'CANCELLED' || u === 'CLOSED';
+}
+
+/** The system answered the WO's question itself → mark it superseded on the row, tell the floor once. */
+async function releaseSupersededWorkOrder(db: SupabaseClient, row: any, wo: any): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const { data } = await db.from('cin7_transfer_shiphero_orders').select('request_payload').eq('id', row.id).maybeSingle();
+  const rp = (data as any)?.request_payload ?? row.request_payload ?? {};
+  const superseded = [...(Array.isArray(rp.superseded_work_orders) ? rp.superseded_work_orders : []), { ...wo, superseded_at: nowIso, why: 'preflight now passes (e.g. barcode verified from ShipHero photo)' }];
+  const next = { ...rp, superseded_work_orders: superseded }; delete (next as any).work_order;
+  await db.from('cin7_transfer_shiphero_orders').update({ request_payload: next, last_fba_handoff_status: 'pending', last_fba_handoff_detail: `${nowIso.slice(0, 16)}: preflight WO ${wo.ids.join(',')} superseded — check now passes; firing` }).eq('id', row.id);
+  row.request_payload = next;
+  console.log(`[reconciler] ${row.cin7_transfer_number}: preflight WO ${wo.ids.join(',')} superseded — re-check passes, released`);
+  try {
+    await sendFbaTelegram(`✅ <b>${row.cin7_transfer_number}</b>: work order <code>${wo.ids.join(', ')}</code> is <b>not needed</b>. The barcode on the product photo in ShipHero matches Amazon, so nothing has to be checked or changed. <b>Warehouse: please cancel WO ${wo.ids.join(', ')} in ShipHero</b> (Cancel, not Complete). Box labels will post here when ready.`);
+  } catch (e: any) { console.warn(`[reconciler] superseded-WO notice failed (non-fatal): ${e?.message || e}`); }
+}
+
 /** Virtual-kit components (for -R1 1:1 wrappers). null = not a kit. Throws on read error. */
 async function shipheroKitComponents(token: string, sku: string): Promise<Array<{ sku: string; quantity: number }> | null> {
   for (let i = 0; i < 5; i++) {
@@ -866,13 +886,24 @@ async function shipheroKitComponents(token: string, sku: string): Promise<Array<
   throw new Error(`ShipHero product ${sku}: code:30 credits exhausted`);
 }
 
-export async function livePreflight(db: SupabaseClient, row: any): Promise<PreflightGateResult | null> {
+export async function livePreflight(db: SupabaseClient, row: any, opts: { dryRun?: boolean } = {}): Promise<PreflightGateResult | null> {
   const lines: Array<{ sku: string; quantity: number }> = Array.isArray(row.request_payload?.partnerLineItems)
     ? row.request_payload.partnerLineItems.map((l: any) => ({ sku: String(l.sku), quantity: Number(l.quantity) || 0 }))
     : [];
   if (lines.length === 0) return null; // nothing to check; legacy row
   try {
     const token = await getShipHeroToken(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, process.env.SHIPHERO_WAREHOUSE_ID || '22e17170-af72-4bf8-b77c-d73c86b06765');
+    if (opts.dryRun) {
+      // Decide only — no work order, no channel post, no hold write, no auto-map insert.
+      const { runPreflight } = await import('./fba-preflight');
+      const all = [];
+      for (const l of lines) {
+        const facts = await gatherPreflightFacts({ shipheroToken: token, resolveAmazonSku: (s) => resolveMappingWith(db, s), hasPriorShipmentRow: (s) => hasPriorFbaShipmentRow(db, s, row.cin7_transfer_number) }, l.sku, l.quantity);
+        all.push(...runPreflight(facts).blockers);
+      }
+      const merged = { ok: all.length === 0, blockers: all, floor: all.filter((b) => b.owner === 'floor'), marketing: all.filter((b) => b.owner === 'marketing'), retry: all.filter((b) => b.owner === 'retry') };
+      return { gated: !merged.ok, result: merged, hold: merged.ok ? null : merged.retry.length ? 'retry' : merged.floor.length ? 'floor' : 'marketing' } as PreflightGateResult;
+    }
     return await applyPreflightGate(
       {
         supabase: db,
@@ -909,7 +940,7 @@ export async function reconcileFbaHandoffs(
     readCin7Transfer?: (row: any) => Promise<{ status: string | null; lines: Array<{ sku: string; quantity: number; lot?: string | null }> } | null>;
     /** Re-run preflight for a row at the fire decision. Default = live gate;
      *  pass `null` to disable (tests of unrelated paths). */
-    preflight?: ((row: any) => Promise<PreflightGateResult | null>) | null;
+    preflight?: ((row: any, opts?: { dryRun?: boolean }) => Promise<PreflightGateResult | null>) | null;
     /** Floor lot selection decision for lot_selection_mode='floor' rows (tests inject). */
     floorSelection?: (row: any) => Promise<FloorFireDecision>;
   } = {}
@@ -919,7 +950,7 @@ export async function reconcileFbaHandoffs(
   const deps = {
     readCin7Status: options.readCin7Status,
     readCin7Transfer: options.readCin7Transfer,
-    preflight: options.preflight === null ? undefined : (options.preflight ?? ((row: any) => livePreflight(db, row))),
+    preflight: options.preflight === null ? undefined : (options.preflight ?? ((row: any, o?: { dryRun?: boolean }) => livePreflight(db, row, o))),
     floorSelection: options.floorSelection,
   };
   const result: ReconcileResult = {
@@ -956,7 +987,20 @@ export async function reconcileFbaHandoffs(
       // request_payload.work_order.status. Firing before that would create an
       // Amazon plan against kits that do not physically exist yet — a plan we
       // cannot cancel with the warehouse. Costs zero I/O: it reads the row.
-      const wo = readWorkOrderState(row.request_payload);
+      let wo = readWorkOrderState(row.request_payload);
+      // ── SUPERSEDED PREFLIGHT WO (2026-12-04, TR-01078). A preflight WO (data fix /
+      //    barcode check — NOT a kit build) is a question the system asked the floor.
+      //    If the system can now answer it itself (e.g. the ShipHero photo shows the
+      //    required UPC), the WO is moot: re-run preflight; if it passes, release
+      //    the row and tell the floor ONCE that the WO is no longer needed. Kit/
+      //    assembly WOs are physical work and are never auto-released.
+      if (wo && wo.status !== 'COMPLETED' && !isTerminalWo(wo.status) && String(wo.reason || '').startsWith('preflight:') && deps?.preflight) {
+        const pf = await deps.preflight({ ...row, request_payload: { ...(row.request_payload ?? {}), work_order: undefined } }, { dryRun: true });
+        if (pf && !pf.gated) {
+          await releaseSupersededWorkOrder(db, row, wo);
+          wo = null;
+        }
+      }
       if (wo && wo.status !== 'COMPLETED') {
         const ageH = Math.round((Date.now() - new Date(wo.created_at).getTime()) / 36e5);
         result.skipped.push({

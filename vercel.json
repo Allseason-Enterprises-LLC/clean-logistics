@@ -50,6 +50,21 @@
   "functions": {
     "api/cron/sync-cc-shiphero.ts": {
       "maxDuration": 300
+    },
+    "api/cron/reconcile-fba-handoffs.ts": {
+      "includeFiles": "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
+    },
+    "api/cron/sync-cin7-las-vegas-transfers.ts": {
+      "includeFiles": "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
+    },
+    "api/cron/poll-work-orders.ts": {
+      "includeFiles": "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
+    },
+    "api/cin7/transfers/sync-las-vegas.ts": {
+      "includeFiles": "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
+    },
+    "api/fba/notify-work-order.ts": {
+      "includeFiles": "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm"
     }
   }
 }

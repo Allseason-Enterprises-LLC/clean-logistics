@@ -88,6 +88,10 @@ export interface PreflightFacts {
   shipheroBarcode?: string | null;
   /** UPC/EAN on the Amazon listing (listings report product-id / Listings API). */
   amazonUpc?: string | null;
+  /** Barcodes decoded from the ShipHero product PHOTOS (what is physically printed).
+   *  undefined = not read; [] = read, nothing decoded. Photo beats the barcode field
+   *  (TR-01078, Weston 2026-12-04: "look at the ShipHero images before flagging"). */
+  printedBarcodes?: string[];
   /** Kit SKUs are handled by the kit gate; preflight still checks their data. */
   isKit?: boolean;
   /** The ShipHero product read FAILED (after retry). Every ShipHero field above
@@ -279,10 +283,21 @@ export function runPreflight(f: PreflightFacts): PreflightResult {
     const fnskuMatch = f.fnsku && f.shipheroBarcode
       ? String(f.fnsku).trim().toUpperCase() === String(f.shipheroBarcode).trim().toUpperCase()
       : undefined;
-    if (!wantsFnsku && upcMatch === false && fnskuMatch !== true) {
+    // PHOTO FIRST (TR-01078, 2026-12-04). The barcode field is data entry and goes
+    // stale (it held an old stickered-MSKU FNSKU); the ShipHero photo shows what is
+    // printed. If a photo shows the code Amazon requires → no conflict, no WO.
+    const printed = f.printedBarcodes ?? [];
+    const photoShowsRequired = printed.some((t) =>
+      (!wantsFnsku && f.amazonUpc && barcodesMatch(t, f.amazonUpc) === true) ||
+      (wantsFnsku && f.fnsku && t.trim().toUpperCase() === String(f.fnsku).trim().toUpperCase()));
+    if (photoShowsRequired) {
+      // verified from the photo: nothing for the floor to check, on first shipments too
+    } else if (!wantsFnsku && upcMatch === false && fnskuMatch !== true) {
       blockers.push({
         code: 'UPC_MISMATCH', owner: 'floor',
-        summary: `Barcode conflict on ${sku}: ShipHero has UPC ${f.shipheroBarcode}, the Amazon listing has UPC ${f.amazonUpc}`,
+        summary: printed.length
+          ? `Barcode conflict on ${sku}: the product photo in ShipHero shows ${printed.join(' / ')}, the Amazon listing has UPC ${f.amazonUpc}`
+          : `Barcode conflict on ${sku}: ShipHero barcode field is ${f.shipheroBarcode} and no product photo shows a readable barcode; the Amazon listing has UPC ${f.amazonUpc}`,
         checklist: [
           `Pull ONE unit of ${sku} and read the barcode printed on it.`,
           `If the unit shows ${f.amazonUpc} (Amazon's UPC): the ShipHero record is wrong. Tell the office to correct the ShipHero barcode to ${f.amazonUpc}, then mark this work order Complete.`,

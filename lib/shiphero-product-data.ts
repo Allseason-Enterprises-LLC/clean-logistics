@@ -25,8 +25,10 @@ interface ProductData {
   isKit: boolean;
   /** Raw ShipHero product_note — preflight quotes it back to the floor. */
   productNote: string | null;
-  /** ShipHero product barcode (what the warehouse scans). */
+  /** ShipHero product barcode FIELD (data entry — can be stale; see printed-barcode.ts). */
   barcode: string | null;
+  /** ShipHero product image URLs. The back-of-pack photo shows the barcode actually printed. */
+  images?: string[];
 }
 
 /**
@@ -165,6 +167,9 @@ export async function getShipHeroProductData(
             }
             product_note
             barcode
+            images {
+              src
+            }
             dimensions {
               length
               width
@@ -297,6 +302,7 @@ export async function getShipHeroProductData(
     isKit,
     productNote: product.product_note ?? null,
     barcode: product.barcode ?? null,
+    images: Array.isArray(product.images) ? product.images.map((i: any) => String(i?.src || '')).filter(Boolean) : [],
   };
 }
 

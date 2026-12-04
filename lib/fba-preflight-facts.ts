@@ -103,6 +103,8 @@ export interface GatherDeps {
   /** MSKU → the listing's FNSKU. Defaults to the Listings API. Pass `null` to
    *  skip the lookup entirely (tests). Fail-open. */
   fnskuForMsku?: ((msku: string) => Promise<string | null>) | null;
+  /** Decode barcodes from ShipHero product photos. Pass `null` to skip (tests). Fail-open. */
+  readPrinted?: ((images: string[]) => Promise<{ printed: Array<{ text: string }> }>) | null;
 }
 
 /** MSKU → FNSKU via the Listings API (summaries[0].fnSku). Fail-open to null. */
@@ -147,6 +149,17 @@ export async function gatherPreflightFacts(deps: GatherDeps, sku: string, quanti
         }
       : null;
     facts.shipheroBarcode = p.barcode ?? null;
+    // What is PRINTED on the unit, read from the ShipHero photos (TR-01078). Fail-open:
+    // undefined on error, [] when photos exist but show no readable barcode.
+    if (deps.readPrinted !== null) {
+      const imgs = (p as any).images as string[] | undefined;
+      if (imgs && imgs.length) {
+        try {
+          const r = await (deps.readPrinted ?? (async (u: string[]) => (await import('./printed-barcode')).readPrintedBarcodes(u)))(imgs);
+          facts.printedBarcodes = r.printed.map((x) => x.text);
+        } catch (e: any) { console.warn(`[preflight] photo barcode read failed for ${sku}: ${e?.message || e}`); }
+      } else facts.printedBarcodes = [];
+    }
     facts.lotNumber = p.lotNumber ?? null;
     facts.expirationDate = p.expirationDate ?? null;
   } else {
@@ -176,8 +189,14 @@ export async function gatherPreflightFacts(deps: GatherDeps, sku: string, quanti
     if (!m?.amz_sku && deps.autoResolve) {
       // sku_master has nothing — before declaring "no mapping" and paging
       // marketing, ask Amazon whether it already has this exact SKU.
-      try { m = await deps.autoResolve(sku, facts.shipheroBarcode); }
-      catch (e: any) { console.warn(`[preflight] auto-resolve threw for ${sku}: ${e?.message || e}`); }
+      // Match Amazon against what is PRINTED first (photo), then the barcode field.
+      // TR-01078: field held a stale X00… FNSKU; the bag (photo) shows the listing's UPC.
+      const tries = [...(facts.printedBarcodes ?? []), facts.shipheroBarcode].filter((v, i, a): v is string => !!v && a.indexOf(v) === i);
+      for (const bc of tries.length ? tries : [facts.shipheroBarcode]) {
+        try { m = await deps.autoResolve(sku, bc); }
+        catch (e: any) { console.warn(`[preflight] auto-resolve threw for ${sku}: ${e?.message || e}`); }
+        if (m?.amz_sku) break;
+      }
     }
     facts.amazonMsku = m?.amz_sku ?? null;
     facts.fnsku = m?.amz_fnsku ?? null;

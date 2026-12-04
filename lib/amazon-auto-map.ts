@@ -95,15 +95,55 @@ export async function fetchListingByMsku(msku: string, api: typeof callAmazonSpA
   }
 }
 
+/**
+ * Candidate MSKUs for a CIN7 SKU, in order: the SKU itself, then the `-R<n>`
+ * relaunch aliases. Weston 2026-12-04 (TR-01080 Saffron, TR-01081 Saw Palmetto):
+ * "There are Amazon SKUs for these … I believe they are -R1 skus, please update
+ * the system so it can find those." Both live as `<SKU>-R1` with the same UPC as
+ * ShipHero; the plain SKU 404s. The UPC/FNSKU check still decides acceptance.
+ */
+export function candidateMskus(cin7Sku: string): string[] {
+  const base = cin7Sku.replace(/-R\d+$/i, '');
+  return [cin7Sku, ...[1, 2, 3].map((n) => `${base}-R${n}`)].filter((v, i, a) => a.indexOf(v) === i);
+}
+
+/** Every listing on our seller account carrying this UPC (Listings searchListingsItems). Fail-open → []. */
+export async function searchListingsByUpc(upc: string, api: typeof callAmazonSpApi = callAmazonSpApi): Promise<AutoMapping[]> {
+  const digits = String(upc || '').replace(/\D/g, '');
+  if (digits.length < 12) return []; // not a UPC/EAN (e.g. an X00… FNSKU)
+  try {
+    const r = await api<any>({ method: 'GET', region: 'na', path: `/listings/2021-08-01/items/${SELLER_ID}`,
+      query: { marketplaceIds: MARKETPLACE_ID, identifiers: digits.slice(-12), identifiersType: 'UPC', includedData: 'summaries,attributes', pageSize: '20' } });
+    return ((r.data ?? r)?.items ?? []).map((it: any) => {
+      const s = it.summaries?.[0] ?? {};
+      const ids: any[] = it.attributes?.externally_assigned_product_identifier || [];
+      return { msku: String(it.sku), asin: s.asin ?? null, upc: ids.find((i) => /^(upc|ean|gtin)$/i.test(i.type))?.value ?? digits.slice(-12), fnsku: s.fnSku ?? null };
+    });
+  } catch (e: any) { console.warn(`[auto-map] UPC search ${digits} inconclusive (${e?.status ?? ''} ${e?.message ?? e})`); return []; }
+}
+
 export async function autoResolveAmazonSku(args: {
   cin7Sku: string;
   shipheroBarcode: string | null | undefined;
   db: SupabaseClient;
   fetchListing?: typeof fetchListingByMsku;
+  searchByUpc?: typeof searchListingsByUpc;
 }): Promise<{ amz_sku: string; amz_asin: string | null; amz_fnsku: string | null } | null> {
   let listing: AutoMapping | null = null;
-  try { listing = await (args.fetchListing ?? fetchListingByMsku)(args.cin7Sku); }
-  catch (e: any) { console.warn(`[auto-map] ${args.cin7Sku}: listing lookup threw (${e?.message || e}) — not auto-mapping`); return null; }
+  // 1) the SKU itself, then -R1/-R2/-R3 — first one whose UPC/FNSKU matches ShipHero wins
+  for (const cand of candidateMskus(args.cin7Sku)) {
+    let l: AutoMapping | null = null;
+    try { l = await (args.fetchListing ?? fetchListingByMsku)(cand); }
+    catch (e: any) { console.warn(`[auto-map] ${cand}: listing lookup threw (${e?.message || e})`); continue; }
+    if (l && acceptAutoMapping(l.upc, l.fnsku, args.shipheroBarcode) === 'accept') { listing = l; break; }
+    if (l && !listing) listing = l; // remember for the conflict log below
+  }
+  // 2) still nothing accepted → any listing carrying our UPC, but ONLY if exactly one FBA-able MSKU
+  if (!listing || acceptAutoMapping(listing.upc, listing.fnsku, args.shipheroBarcode) !== 'accept') {
+    const hits = (await (args.searchByUpc ?? searchListingsByUpc)(String(args.shipheroBarcode ?? ''))).filter((h) => !/-FBM|-FMB/i.test(h.msku));
+    if (hits.length === 1 && acceptAutoMapping(hits[0].upc, hits[0].fnsku, args.shipheroBarcode) === 'accept') listing = hits[0];
+    else if (hits.length > 1) { console.warn(`[auto-map] ${args.cin7Sku}: ${hits.length} listings carry UPC ${args.shipheroBarcode} (${hits.map((h) => h.msku).join(', ')}) — ambiguous, not auto-mapping`); return null; }
+  }
   if (!listing) return null;
   const verdict = acceptAutoMapping(listing.upc, listing.fnsku, args.shipheroBarcode);
   if (verdict !== 'accept') {
@@ -114,7 +154,7 @@ export async function autoResolveAmazonSku(args: {
   try {
     await args.db.from('sku_master').insert({
       cin7_sku: args.cin7Sku, amazon_seller_sku: listing.msku, amazon_asin: listing.asin, verified: false,
-      notes: `auto-mapped ${new Date().toISOString().slice(0, 10)} by preflight: Amazon offer MSKU == CIN7 SKU and listing ${matchedOn} == ShipHero barcode`,
+      notes: `auto-mapped ${new Date().toISOString().slice(0, 10)} by preflight: Amazon offer ${listing.msku}${listing.msku === args.cin7Sku ? ' (== CIN7 SKU)' : ''} and listing ${matchedOn} == ShipHero barcode`,
     });
     console.log(`[auto-map] ${args.cin7Sku} → ${listing.msku} (${listing.asin}) matched on ${matchedOn}, recorded in sku_master`);
   } catch (e: any) {
