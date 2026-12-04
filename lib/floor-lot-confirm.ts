@@ -18,7 +18,9 @@
  *   4. close-out already completes CIN7 with ShipHero's shipped lots.
  *
  * Switch: env FBA_FLOOR_LOT_SELECTION
- *   'kits' (DEFAULT, pilot approved 2026-12-03) — only transfers that wait on a kit WO.
+ *   'all'  (DEFAULT since 2026-12-05, Weston: "this should have been set up for
+ *          all transfers not just kits") — every new Vegas→FBA transfer.
+ *   'kits' — only transfers that wait on a kit WO (the 12/03 pilot scope).
  *   'off'  — kill switch: nothing changes anywhere.
  *   'all'  — every new Vegas→FBA transfer.
  *   Optional allow-list env FBA_FLOOR_LOT_SELECTION_TRANSFERS="TR-01070,…" for
@@ -37,10 +39,12 @@ export { buildConfirmLotsStep };
 export type FloorLotMode = 'off' | 'kits' | 'all';
 
 export function floorLotMode(env: Record<string, string | undefined> = process.env): FloorLotMode {
-  // Default 'kits' = the pilot Weston approved 2026-12-03. Kill switch:
-  // FBA_FLOOR_LOT_SELECTION=off in Vercel (no deploy needed).
-  const v = String(env.FBA_FLOOR_LOT_SELECTION ?? 'kits').trim().toLowerCase();
-  return v === 'all' ? 'all' : v === 'off' ? 'off' : 'kits';
+  // Default 'all' (Weston 2026-12-05). 12/03-12/05 the default was 'kits' and
+  // non-kit transfers (TR-01078..01085) silently kept getting CIN7-comment
+  // labels. Kill switch: FBA_FLOOR_LOT_SELECTION=off in Vercel (no deploy).
+  // Unrecognised values stay 'all' — a typo must not quietly narrow scope.
+  const v = String(env.FBA_FLOOR_LOT_SELECTION ?? 'all').trim().toLowerCase();
+  return v === 'off' ? 'off' : v === 'kits' ? 'kits' : 'all';
 }
 
 export function canaryTransfers(env: Record<string, string | undefined> = process.env): Set<string> {

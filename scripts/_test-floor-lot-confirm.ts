@@ -18,15 +18,15 @@ const H539 = [{ created_at: '2026-10-08T20:00:00', username: 'Greg Granado', inf
 
 (async () => {
   // ── flag ──
-  ok('default (unset) → kits pilot (Weston 2026-12-03)', floorLotMode({}) === 'kits');
-  ok('garbage → kits (never silently all)', floorLotMode({ FBA_FLOOR_LOT_SELECTION: 'yes please' }) === 'kits');
+  ok('🔴 default (unset) → ALL transfers (Weston 2026-12-05: "should have been set up for all transfers not just kits")', floorLotMode({}) === 'all');
+  ok('garbage → all (a typo must not quietly narrow scope)', floorLotMode({ FBA_FLOOR_LOT_SELECTION: 'yes please' }) === 'all');
   ok('off is the kill switch', floorLotMode({ FBA_FLOOR_LOT_SELECTION: 'OFF' }) === 'off');
   ok('kits / all parsed', floorLotMode({ FBA_FLOOR_LOT_SELECTION: 'KITS' }) === 'kits' && floorLotMode({ FBA_FLOOR_LOT_SELECTION: ' all ' }) === 'all');
   ok('🔴 off → nobody uses the new flow (kit or not)', !useFloorSelection('TR-01070', true, { FBA_FLOOR_LOT_SELECTION: 'off' }) && !useFloorSelection('TR-01070', false, { FBA_FLOOR_LOT_SELECTION: 'off' }));
-  ok('🔴 default → kits only; non-kit transfers unchanged', useFloorSelection('TR-01070', true, {}) && !useFloorSelection('TR-01070', false, {}));
+  ok('🔴 default → NON-KIT transfers use the floor flow too (TR-01078..01085 regression)', useFloorSelection('TR-01078', false, {}) && useFloorSelection('TR-01070', true, {}));
   ok('kits → only kit transfers', useFloorSelection('TR-01070', true, { FBA_FLOOR_LOT_SELECTION: 'kits' }) && !useFloorSelection('TR-01070', false, { FBA_FLOOR_LOT_SELECTION: 'kits' }));
   ok('all → everyone', useFloorSelection('TR-01070', false, { FBA_FLOOR_LOT_SELECTION: 'all' }));
-  ok('canary list works with the flag off (CIN7- prefix tolerated)', useFloorSelection('CIN7-TR-01070', false, { FBA_FLOOR_LOT_SELECTION_TRANSFERS: 'tr-01070, TR-01071' }) && !useFloorSelection('TR-01072', false, { FBA_FLOOR_LOT_SELECTION_TRANSFERS: 'TR-01070' }));
+  ok('canary list works with the flag off (CIN7- prefix tolerated)', useFloorSelection('CIN7-TR-01070', false, { FBA_FLOOR_LOT_SELECTION: 'off', FBA_FLOOR_LOT_SELECTION_TRANSFERS: 'tr-01070, TR-01071' }) && !useFloorSelection('TR-01072', false, { FBA_FLOOR_LOT_SELECTION: 'off', FBA_FLOOR_LOT_SELECTION_TRANSFERS: 'TR-01070' }));
   ok('row marker', isFloorSelectionRow({ lot_selection_mode: 'floor' }) && !isFloorSelectionRow({}) && !isFloorSelectionRow(null));
 
   // ── fire decision ──

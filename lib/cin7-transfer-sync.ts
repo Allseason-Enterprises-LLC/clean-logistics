@@ -11,7 +11,7 @@ import { createShipHeroOrderFromCIN7Transfer } from './shiphero-orders';
 import { fireFbaAutoSubmit, isFbaDestination, type FbaHandoffInput } from './cin7-fba-handoff';
 import { readCin7LineLot, readCin7LineExpiry, toLotItems } from './transfer-lots';
 import { applyKitWorkOrderGate, buildWorkOrdersDigestNotice, type WorkOrderState } from './kit-work-order-gate';
-import { useFloorSelection, markFloorSelectionRow, parkForLotConfirmation } from './floor-lot-confirm';
+import { useFloorSelection, markFloorSelectionRow, parkForLotConfirmation, floorLotMode } from './floor-lot-confirm';
 import { applyPreflightGate } from './fba-preflight-gate';
 import { gatherPreflightFacts, hasPriorFbaShipmentRow } from './fba-preflight-facts';
 import { autoResolveAmazonSku } from './amazon-auto-map';
@@ -1091,8 +1091,8 @@ export async function syncCIN7LasVegasTransferOrders(
             }
 
             // ── FLOOR LOT SELECTION (Weston-approved proposal, 2026-12-02) ──
-            //    Behind FBA_FLOOR_LOT_SELECTION (default 'off' → unchanged).
-            //    Kit transfers (pilot 'kits'): the kit WO already parks the
+            //    Behind FBA_FLOOR_LOT_SELECTION (default 'all' since 12/05; 'off' = kill switch).
+            //    Kit transfers: the kit WO already parks the
             //    row; mark it so the reconciler labels the floor's lots after
             //    the WO completes. Others ('all' / canary list): park behind a
             //    CONFIRM LOTS work order instead of queueing the handoff now.
@@ -1200,6 +1200,9 @@ export async function syncCIN7LasVegasTransferOrders(
       },
       duration_ms: Date.now() - startedAt,
       modifiedSince: options.modifiedSince || null,
+      // Visible on every tick so a narrowed scope can't hide again (12/03-12/05
+      // the default was 'kits' and non-kit transfers kept comment-lot labels).
+      floor_lot_selection_mode: floorLotMode(),
       ...cin7Stats(),
     };
   } catch (error) {

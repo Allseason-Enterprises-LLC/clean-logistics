@@ -130,6 +130,8 @@ export interface CIN7TransferSyncResult {
   cin7_wait_ms: number;
   /** True if CIN7 rate limiting stopped this run's CIN7 work early. */
   cin7_deferred: boolean;
+  /** Which transfers wait for the floor's lot selection before labels ('all' | 'kits' | 'off'). */
+  floor_lot_selection_mode?: string;
 }
 
 export interface ShipHeroTransferSyncSummary {
