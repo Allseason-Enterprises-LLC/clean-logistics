@@ -45,6 +45,7 @@ const fakeDb: any = { from: () => ({ insert: async () => ({ error: null }) }) };
   ok('🔴 superseded WO: only PREFLIGHT WOs (reason starts preflight:) are auto-released — never kit/assembly', rec.includes("String(wo.reason || '').startsWith('preflight:')"));
   ok('superseded WO check uses a DRY-RUN preflight (no new WO / post / hold while deciding)', rec.includes('{ dryRun: true }') && rec.includes('Decide only — no work order, no channel post, no hold write'));
   ok('released WO is kept for audit (superseded_work_orders), and the floor is told to CANCEL (not Complete) once', rec.includes('superseded_work_orders') && rec.includes('please cancel WO') && rec.includes('(Cancel, not Complete)'));
+  ok('dry-run preflight includes autoResolve (else every -R1/unmapped SKU reads NO_AMAZON_MAPPING)', /if \(opts\.dryRun\)[\s\S]{0,900}autoResolve: \(s, bc\) => autoResolveAmazonSku/.test(rec));
   ok('canceled/closed WOs are not re-examined', rec.includes('!isTerminalWo(wo.status)'));
 
   console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURE(S)'}`);

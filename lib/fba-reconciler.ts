@@ -894,11 +894,13 @@ export async function livePreflight(db: SupabaseClient, row: any, opts: { dryRun
   try {
     const token = await getShipHeroToken(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, process.env.SHIPHERO_WAREHOUSE_ID || '22e17170-af72-4bf8-b77c-d73c86b06765');
     if (opts.dryRun) {
-      // Decide only — no work order, no channel post, no hold write, no auto-map insert.
+      // Decide only — no work order, no channel post, no hold write. autoResolve IS included:
+      // without it every unmapped/-R1 SKU reads NO_AMAZON_MAPPING (TR-01078 dry run, 12-04);
+      // its only write is the same verified=false sku_master mapping the live path records.
       const { runPreflight } = await import('./fba-preflight');
       const all = [];
       for (const l of lines) {
-        const facts = await gatherPreflightFacts({ shipheroToken: token, resolveAmazonSku: (s) => resolveMappingWith(db, s), hasPriorShipmentRow: (s) => hasPriorFbaShipmentRow(db, s, row.cin7_transfer_number) }, l.sku, l.quantity);
+        const facts = await gatherPreflightFacts({ shipheroToken: token, resolveAmazonSku: (s) => resolveMappingWith(db, s), hasPriorShipmentRow: (s) => hasPriorFbaShipmentRow(db, s, row.cin7_transfer_number), autoResolve: (s, bc) => autoResolveAmazonSku({ cin7Sku: s, shipheroBarcode: bc, db }) }, l.sku, l.quantity);
         all.push(...runPreflight(facts).blockers);
       }
       const merged = { ok: all.length === 0, blockers: all, floor: all.filter((b) => b.owner === 'floor'), marketing: all.filter((b) => b.owner === 'marketing'), retry: all.filter((b) => b.owner === 'retry') };
