@@ -311,7 +311,19 @@ export async function runCin7Closeout(db: SupabaseClient, shToken: string, opts:
     // tick, oldest-first, and filled the per-tick limit - newer shippable transfers never got a turn.
     if (c.state === 'error' && !opts.only && Date.now() - Date.parse(c.at) < WAIT_RECHECK_MS) return false; // re-check waiting rows every 6h, not every tick
     return true;
-  }).slice(0, opts.limit ?? CLOSEOUT_PER_TICK);
+  })
+  // 2026-12-07 (TR-01079/01080/01081/01089 shipped 12/04-12/05, never considered): ~96 rows wait on
+  // ShipHero fulfilment and fall due every 6h. Oldest-synced-first, those due waits filled the 5-row
+  // tick so newly shipped transfers never got a turn. Order: never-checked rows first (a shipment that
+  // just happened), then everything else by when it was LAST checked (least recently first).
+  .sort((a: any, b: any) => {
+    const ca = a.request_payload?.cin7_closeout, cb = b.request_payload?.cin7_closeout;
+    if (!ca !== !cb) return ca ? 1 : -1;
+    const ta = ca ? Date.parse(ca.at) || 0 : Date.parse(a.synced_at) || 0;
+    const tb = cb ? Date.parse(cb.at) || 0 : Date.parse(b.synced_at) || 0;
+    return ta - tb;
+  })
+  .slice(0, opts.limit ?? CLOSEOUT_PER_TICK);
 
   for (const row of candidates as any[]) {
     res.considered++;
