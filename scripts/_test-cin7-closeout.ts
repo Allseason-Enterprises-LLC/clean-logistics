@@ -93,6 +93,7 @@ ok('🔴 candidate queries PAGINATE (11/13-11/17: .limit(500) on oldest-first ro
 ok('🔴 errored rows back off 6h like waits (11/17: 11 CIN7-400 rows starved TR-00799/00804/00812)', src.includes("c.state === 'error' && !opts.only && Date.now() - Date.parse(c.at) < WAIT_RECHECK_MS"));
 ok('🔴 missing CIN7 creds fails the RUN before any row is marked (11/18 creds-less invocation stamped rows error)', runFn.indexOf('!process.env.CIN7_ACCOUNT_ID') > -1 && runFn.indexOf('!process.env.CIN7_ACCOUNT_ID') < runFn.indexOf('const mark = async'));
 ok('🔴 never-checked rows go FIRST, then least-recently-checked (12/07: 96 due waits starved TR-01079/01080/01081/01089)', runFn.includes('if (!ca !== !cb) return ca ? 1 : -1;') && runFn.indexOf('.sort((a: any, b: any)') < runFn.indexOf('.slice(0, opts.limit ?? CLOSEOUT_PER_TICK)'));
+ok('🔴 write uses CIN7\'s own expiry for the lot when unambiguous (TR-01081: SH 2028-10-31 vs CIN7 2028-10-30 → "available 0")', wfn.includes('readCin7LotExpiries(live?.FromLocation') && wfn.indexOf('readCin7LotExpiries(') < wfn.indexOf("cin7Write('PUT', 'stockTransfer'") && src.includes('if (s.size === 1) out.set(k'));
 ok('429 defers the tick instead of hammering the shared key', src.includes('instanceof Cin7RateLimitError) { res.deferred = true; break; }'));
 const vercel = JSON.parse(fs.readFileSync(path.join(__dirname, '../vercel.json'), 'utf8'));
 const cron = vercel.crons.find((c: any) => c.path === '/api/cron/cin7-closeout');

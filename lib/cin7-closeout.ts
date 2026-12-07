@@ -234,12 +234,40 @@ export async function gatherCloseoutFacts(db: SupabaseClient, shToken: string, b
   };
 }
 
+/** sku|lot -> CIN7's expiry (YYYY-MM-DD) for lots with exactly ONE expiry on hand at `fromLocation` (name). */
+export async function readCin7LotExpiries(fromLocation: string | null, skus: string[], meter: Cin7CallMeter): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const sku of [...new Set(skus)]) {
+    const a: any = await executeCIN7Request('/ref/productavailability', { Sku: sku, Limit: '200' }, { meter, maxRetries: 1 });
+    const seen = new Map<string, Set<string>>();
+    for (const r of a?.ProductAvailabilityList ?? []) {
+      if (!r?.Batch || !r?.ExpiryDate || r.SKU !== sku) continue;
+      // /ref/productavailability carries the location NAME only (no id). Names can have trailing spaces.
+      if (fromLocation && String(r.Location ?? '').trim() !== fromLocation.trim()) continue;
+      if (!(Number(r.OnHand) > 0)) continue;
+      const k = `${sku}|${r.Batch}`;
+      (seen.get(k) ?? seen.set(k, new Set()).get(k)!).add(String(r.ExpiryDate).slice(0, 10));
+    }
+    for (const [k, s] of seen) if (s.size === 1) out.set(k, [...s][0]);
+  }
+  return out;
+}
+
 export async function completeInCin7(bridgeRow: any, d: Extract<CloseoutDecision, { action: 'complete' }>, meter: Cin7CallMeter): Promise<{ status: string; completionDate: string | null }> {
   const taskId = bridgeRow.cin7_transfer_id;
   // Re-read AT the write (gate again): still open?
   const live: any = await executeCIN7Request('/stockTransfer', { TaskID: taskId }, { meter, maxRetries: 1 });
   if (!CIN7_OPEN_STATUSES.has(String(live?.Status).toUpperCase())) return { status: live?.Status, completionDate: live?.CompletionDate ?? null };
-  const lines = d.lines.map((l) => ({ ProductID: l.productId, SKU: l.sku, TransferQuantity: l.qty, BatchSN: l.lot, ExpiryDate: l.expiry }));
+  // CIN7 matches stock on BatchSN + ExpiryDate together. ShipHero's expiry for the same lot can be off by a
+  // day (TR-01081, 12/07: ShipHero 671102 exp 2028-10-31, CIN7 holds 671102 exp 2028-10-30 -> "Available
+  // quantity ... is 0, cannot transfer 3240"). The lot NAME is the identity; use CIN7's own expiry for it
+  // when CIN7 has exactly one expiry for that lot at the source location. Ambiguous/unreadable -> keep ours.
+  const cin7Expiry = await readCin7LotExpiries(live?.FromLocation ?? null, d.lines.map((l) => l.sku), meter).catch(() => new Map<string, string>());
+  const lines = d.lines.map((l) => {
+    const exp = cin7Expiry.get(`${l.sku}|${l.lot}`) ?? l.expiry;
+    if (exp !== l.expiry) console.log(`[cin7-closeout] ${bridgeRow.cin7_transfer_number}: ${l.sku} lot ${l.lot} expiry ${l.expiry} -> CIN7's ${exp}`);
+    return { ProductID: l.productId, SKU: l.sku, TransferQuantity: l.qty, BatchSN: l.lot, ExpiryDate: exp };
+  });
   // ONE write. /stockTransfer/order is locked once the task is IN TRANSIT ("Cannot change Stock
   // Transfer Order. Task status is IN TRANSIT." — TR-00748 canary); the header PUT carries Lines
   // with BatchSN/ExpiryDate itself (it demanded them in the first probe).
