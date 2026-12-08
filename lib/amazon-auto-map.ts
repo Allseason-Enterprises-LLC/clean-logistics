@@ -131,12 +131,32 @@ export async function autoResolveAmazonSku(args: {
 }): Promise<{ amz_sku: string; amz_asin: string | null; amz_fnsku: string | null } | null> {
   let listing: AutoMapping | null = null;
   // 1) the SKU itself, then -R1/-R2/-R3 — first one whose UPC/FNSKU matches ShipHero wins
+  const revisionHits: AutoMapping[] = [];
   for (const cand of candidateMskus(args.cin7Sku)) {
     let l: AutoMapping | null = null;
     try { l = await (args.fetchListing ?? fetchListingByMsku)(cand); }
     catch (e: any) { console.warn(`[auto-map] ${cand}: listing lookup threw (${e?.message || e})`); continue; }
     if (l && acceptAutoMapping(l.upc, l.fnsku, args.shipheroBarcode) === 'accept') { listing = l; break; }
+    if (l && cand !== args.cin7Sku && /-R\d+$/i.test(cand)) revisionHits.push(l);
     if (l && !listing) listing = l; // remember for the conflict log below
+  }
+  // 1b) Weston 2026-12-08 (TR-01101 GlyNAC, after TR-00985/01048/01080/01081):
+  //     "If there's an R1 or an R2 SKU, that's the correct SKU on amazon." A -R<n>
+  //     listing exists ONLY because the original was relaunched; the ShipHero
+  //     barcode field often still holds the OLD listing's FNSKU (X005DWEQVF vs
+  //     UPC 810197341837 on -R1). So: when the plain SKU has no listing and
+  //     EXACTLY ONE -R<n> listing exists, accept it regardless of the barcode
+  //     field. The unit-barcode check still runs in preflight (photo / WO).
+  //     Two revisions live at once → ambiguous → hold (never guess).
+  const plainHasListing = listing?.msku === args.cin7Sku;
+  if ((!listing || acceptAutoMapping(listing.upc, listing.fnsku, args.shipheroBarcode) !== 'accept') && !plainHasListing && revisionHits.length === 1) {
+    listing = revisionHits[0];
+    console.log(`[auto-map] ${args.cin7Sku}: plain SKU has no Amazon listing; the only revision listing is ${listing.msku} → accepting it (owner rule: -R1/-R2 is the correct Amazon SKU)`);
+    return recordMapping(args, listing, `owner rule (-R revision is the live listing); ShipHero barcode ${args.shipheroBarcode ?? '?'} not compared`);
+  }
+  if (revisionHits.length > 1 && !plainHasListing && (!listing || acceptAutoMapping(listing.upc, listing.fnsku, args.shipheroBarcode) !== 'accept')) {
+    console.warn(`[auto-map] ${args.cin7Sku}: ${revisionHits.length} revision listings live (${revisionHits.map((h) => h.msku).join(', ')}) — ambiguous, not auto-mapping`);
+    return null;
   }
   // 2) still nothing accepted → any listing carrying our UPC, but ONLY if exactly one FBA-able MSKU
   if (!listing || acceptAutoMapping(listing.upc, listing.fnsku, args.shipheroBarcode) !== 'accept') {
@@ -151,12 +171,20 @@ export async function autoResolveAmazonSku(args: {
     return null;
   }
   const matchedOn = barcodesMatch(listing.upc, args.shipheroBarcode) === true ? `UPC ${listing.upc}` : `FNSKU ${listing.fnsku}`;
+  return recordMapping(args, listing, `listing ${matchedOn} == ShipHero barcode`);
+}
+
+async function recordMapping(
+  args: { cin7Sku: string; db: SupabaseClient },
+  listing: AutoMapping,
+  how: string,
+): Promise<{ amz_sku: string; amz_asin: string | null; amz_fnsku: string | null }> {
   try {
     await args.db.from('sku_master').insert({
       cin7_sku: args.cin7Sku, amazon_seller_sku: listing.msku, amazon_asin: listing.asin, verified: false,
-      notes: `auto-mapped ${new Date().toISOString().slice(0, 10)} by preflight: Amazon offer ${listing.msku}${listing.msku === args.cin7Sku ? ' (== CIN7 SKU)' : ''} and listing ${matchedOn} == ShipHero barcode`,
+      notes: `auto-mapped ${new Date().toISOString().slice(0, 10)} by preflight: Amazon offer ${listing.msku}${listing.msku === args.cin7Sku ? ' (== CIN7 SKU)' : ''}; ${how}`,
     });
-    console.log(`[auto-map] ${args.cin7Sku} → ${listing.msku} (${listing.asin}) matched on ${matchedOn}, recorded in sku_master`);
+    console.log(`[auto-map] ${args.cin7Sku} → ${listing.msku} (${listing.asin}): ${how}, recorded in sku_master`);
   } catch (e: any) {
     console.warn(`[auto-map] ${args.cin7Sku}: mapping accepted but sku_master insert failed (will re-resolve next tick): ${e?.message || e}`);
   }

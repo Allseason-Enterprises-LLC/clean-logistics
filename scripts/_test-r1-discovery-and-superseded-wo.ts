@@ -28,8 +28,19 @@ const fakeDb: any = { from: () => ({ insert: async () => ({ error: null }) }) };
   const sp = await autoResolveAmazonSku({ cin7Sku: 'CN-SGL-SAWPALMETTO-60BG', shipheroBarcode: '810197342032', db: fakeDb, fetchListing, searchByUpc: noSearch });
   ok('🔴 TR-01081: CN-SGL-SAWPALMETTO-60BG resolves to -R1 (B0HDCB2RS1) by UPC match', sp?.amz_sku === 'CN-SGL-SAWPALMETTO-60BG-R1', JSON.stringify(sp));
 
+  // Weston 2026-12-08 (TR-01101): "If there's an R1 or an R2 SKU, that's the correct SKU on amazon."
+  // The ShipHero barcode field held the OLD listing's FNSKU (X005DWEQVF) — the only -R listing wins anyway.
+  const gly = await autoResolveAmazonSku({ cin7Sku: 'CN-SGL-GLYNACMITO-90BG', shipheroBarcode: 'X005DWEQVF', db: fakeDb, searchByUpc: noSearch,
+    fetchListing: async (m: string) => (m === 'CN-SGL-GLYNACMITO-90BG-R1' ? { msku: m, asin: 'B0HBRT3T2B', upc: '810197341837', fnsku: 'B0HBRT3T2B' } : null) });
+  ok('🔴 TR-01101: only -R1 live → accepted even though ShipHero barcode is a stale FNSKU', gly?.amz_sku === 'CN-SGL-GLYNACMITO-90BG-R1' && gly?.amz_asin === 'B0HBRT3T2B', JSON.stringify(gly));
   const wrong = await autoResolveAmazonSku({ cin7Sku: 'CN-CAP-SAFFRON-90BG', shipheroBarcode: '810197349999', db: fakeDb, fetchListing, searchByUpc: noSearch });
-  ok('an -R1 whose UPC does NOT match ShipHero is never accepted', wrong === null);
+  ok('single -R1 with non-matching barcode → still the -R1 (owner rule)', wrong?.amz_sku === 'CN-CAP-SAFFRON-90BG-R1');
+  const two = await autoResolveAmazonSku({ cin7Sku: 'CN-Z', shipheroBarcode: '810197349999', db: fakeDb, searchByUpc: noSearch,
+    fetchListing: async (m: string) => (/-R[12]$/.test(m) ? { msku: m, asin: 'B' + m, upc: '810197340001', fnsku: null } : null) });
+  ok('🔴 TWO revisions live (-R1 and -R2) and neither matches → ambiguous, never guesses', two === null);
+  const plain = await autoResolveAmazonSku({ cin7Sku: 'CN-P', shipheroBarcode: '810197349999', db: fakeDb, searchByUpc: noSearch,
+    fetchListing: async (m: string) => (m === 'CN-P' ? { msku: m, asin: 'BP', upc: '810197340001', fnsku: null } : m === 'CN-P-R1' ? { msku: m, asin: 'BPR', upc: '810197340002', fnsku: null } : null) });
+  ok('plain SKU listing exists with a barcode conflict → owner rule does NOT apply (conflict stays a conflict)', plain === null);
 
   const viaSearch = await autoResolveAmazonSku({ cin7Sku: 'CN-NEW-THING', shipheroBarcode: '810197340000', db: fakeDb, fetchListing: async () => null,
     searchByUpc: async () => [{ msku: 'CNO-NEWTHING-1', asin: 'B0X', upc: '810197340000', fnsku: 'X00ABC' }] });
