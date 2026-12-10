@@ -98,12 +98,19 @@ export async function pollWorkOrders(deps: PollerDeps): Promise<PollResult> {
   const r: PollResult = { scanned: 0, released: [], failed: [], nudged: [], escalated: [], waiting: [], errors: [] };
 
   // Parked rows = synced + a work_order object that is not COMPLETED.
+  // 🔴 Exclude COMPLETED rows IN THE QUERY. Released rows stay `synced` with a
+  // COMPLETED work_order forever, so a plain limit(100) filled up with them:
+  // 2026-12-10 there were 131 rows, 64 of the first 100 were COMPLETED, and
+  // TR-01092 / TR-00823 (WO completed on the floor) were outside the window,
+  // never released, no labels. The JS filter below still applies.
   const { data, error } = await deps.supabase
     .from('cin7_transfer_shiphero_orders')
     .select('id, cin7_transfer_number, request_payload')
     .eq('status', 'synced')
     .not('request_payload->work_order', 'is', null)
-    .limit(100);
+    .neq('request_payload->work_order->>status', 'COMPLETED')
+    .order('synced_at', { ascending: true })
+    .limit(500);
   if (error) throw new Error(`poller: bridge query failed: ${error.message}`);
 
   const rows = (data || []).filter((row: any) => shouldPollWorkOrderRow(row.request_payload));

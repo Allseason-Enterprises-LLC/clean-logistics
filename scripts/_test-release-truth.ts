@@ -47,7 +47,7 @@ async function main() {
   // ── 3. poller says the true thing ──
   const mkDeps = (pf: any) => {
     const sent: string[] = []; const row = { id: 'r1', cin7_transfer_number: 'TR-00509', request_payload: { work_order: { type: 'CUSTOM', ids: ['172630'], status: 'IN_PROGRESS', created_at: '2026-10-02T00:00:00Z', kit_sku: 'CN-CAP-CRANFLOW-60CT', kit_qty: 126, order_number: 'AMZ_CN-CAP-CRANFLOW-60CT_00509', reason: 'x' } } };
-    const sb: any = { from: () => ({ select: () => ({ eq: () => ({ not: () => ({ limit: async () => ({ data: [row], error: null }) }) }) }), update: () => ({ eq: async () => ({ error: null }) }) }) };
+    const sb: any = { from: () => ({ select: () => ({ eq: () => ({ not: () => ({ neq: () => ({ order: () => ({ limit: async () => ({ data: [row], error: null }) }) }) }) }) }), update: () => ({ eq: async () => ({ error: null }) }) }) };
     return { sent, deps: { supabase: sb, shipheroToken: 't', sendTelegram: async (h: string) => { sent.push(h); return true; }, getWorkOrder: (async () => ({ status: 'COMPLETED', completedAt: '2026-10-02T19:43:00Z' })) as any, preflight: pf } };
   };
   { const { sent, deps } = mkDeps(async () => ({ gated: false, hold: null, blockers: [] })); await pollWorkOrders(deps as any);

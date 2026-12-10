@@ -21,7 +21,8 @@ function fakeDb(rows: any[]) {
   const updates: Array<{ id: string; patch: any }> = [];
   const q: any = {
     from() { return q; }, select() { return q; }, eq(k: string, v: any) { if (k === 'id') q._id = v; return q; },
-    not() { return q; }, limit: async () => ({ data: rows, error: null }),
+    not() { return q; }, neq(k: string, v: any) { q._neq = [k, v]; return q; }, order() { return q; },
+    limit: async (n: number) => { q._limit = n; return { data: rows, error: null }; },
     update(p: any) { const id = null; q._pending = p; return { eq: async (_k: string, v: any) => { updates.push({ id: v, patch: q._pending }); return { data: null, error: null }; } }; },
   };
   return { db: q as any, updates };
@@ -85,6 +86,15 @@ async function main() {
       getWorkOrder: async (_t, id) => ({ id: 'g', legacyId: id, status: 'IN_PROGRESS', completedAt: null }),
       getBulk: async () => { bulkReads++; return { bulk: 0, pickable: 0, rows: 1 }; }, now: () => NOW });
     ok('no stock read is issued for a 60h-open row (nothing to decide with it)', bulkReads === 0);
+  }
+  // ── query window: COMPLETED rows must be excluded server-side (TR-01092, 12-10) ──
+  {
+    const { db } = fakeDb([]);
+    await pollWorkOrders({ supabase: db, shipheroToken: 'tok', sendTelegram: async () => true,
+      getWorkOrder: async (_t, id) => ({ id: 'g', legacyId: id, status: 'IN_PROGRESS', completedAt: null }), now: () => NOW });
+    ok('query excludes COMPLETED work orders (else released rows fill the window and hide live ones)',
+      JSON.stringify((db as any)._neq) === JSON.stringify(['request_payload->work_order->>status', 'COMPLETED']));
+    ok('query window is >= 500 rows', (db as any)._limit >= 500);
   }
   // ── multi-id: ALL must be COMPLETED ──
   {
