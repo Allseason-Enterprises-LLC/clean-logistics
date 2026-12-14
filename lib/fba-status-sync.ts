@@ -58,6 +58,8 @@ export interface SyncDeps {
   limit?: number;
   /** ms pause between Amazon calls. */
   pauseMs?: number;
+  /** Stop starting new plans after this many ms (Vercel function limit). */
+  budgetMs?: number;
 }
 
 export interface SyncResult {
@@ -73,12 +75,19 @@ export async function syncFbaAmazonStatus(deps: SyncDeps): Promise<SyncResult> {
   const pause = deps.pauseMs ?? 600;
 
   // Candidates: has a plan, pipeline row not cancelled, Amazon not terminal.
+  // 2026-12-14 (TR-00904): this was newest-created-first, limit 60, terminal rows filtered AFTER the
+  // limit. With ~820 labelled rows the window held only the newest 60, so any plan older than a few
+  // days was never re-polled: TR-00904 (created 11/20) shipped 12/11 but stayed WORKING forever and
+  // close-out waited on it. Now: non-terminal rows only, LEAST-RECENTLY-CHECKED first (null first),
+  // and every poll stamps amazon_status_updated_at (= last checked) so the window rotates.
   const { data, error } = await deps.supabase
     .from('fba_shipments')
     .select('id, cin7_transfer_number, cin7_lot, plan_id, status, amazon_status')
     .not('plan_id', 'is', null)
     .neq('status', 'cancelled')
-    .order('created_at', { ascending: false })
+    // NOT IN alone drops NULL rows (SQL three-valued logic) — never-polled rows must stay in.
+    .or(`amazon_status.is.null,amazon_status.not.in.(${[...TERMINAL_AMAZON_STATUSES].join(',')})`)
+    .order('amazon_status_updated_at', { ascending: true, nullsFirst: true })
     .limit(deps.limit ?? 60);
   if (error) throw new Error(`fba_shipments read failed: ${error.message}`);
 
@@ -92,7 +101,12 @@ export async function syncFbaAmazonStatus(deps: SyncDeps): Promise<SyncResult> {
     byPlan.set(row.plan_id, list);
   }
 
+  // Vercel kills the function at its limit (12/14: FUNCTION_INVOCATION_TIMEOUT). Stop cleanly first;
+  // the least-recently-checked order means the next tick continues where this one stopped.
+  const started = Date.now();
+  const budgetMs = deps.budgetMs ?? 45_000;
   for (const [planId, planRows] of byPlan) {
+    if (Date.now() - started > budgetMs) break;
     r.scanned += planRows.length;
     try {
       const plan = await deps.amazonGet(`${FBA_INBOUND_BASE}/inboundPlans/${planId}`);
@@ -106,7 +120,12 @@ export async function syncFbaAmazonStatus(deps: SyncDeps): Promise<SyncResult> {
       const agg = aggregateAmazonStatus(plan?.status, statuses);
       for (const row of planRows) {
         const prev = row.amazon_status ? String(row.amazon_status).toUpperCase() : null;
-        if (prev === agg) { r.unchanged++; continue; }
+        if (prev === agg) {
+          r.unchanged++;
+          // Stamp the check so this row goes to the back of the queue (no status change).
+          await deps.supabase.from('fba_shipments').update({ amazon_status_updated_at: now }).eq('id', row.id);
+          continue;
+        }
         const { error: upErr } = await deps.supabase
           .from('fba_shipments')
           .update({ amazon_status: agg, amazon_status_updated_at: now })

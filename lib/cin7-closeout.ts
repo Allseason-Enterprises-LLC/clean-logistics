@@ -55,6 +55,13 @@ export interface CloseoutFacts {
    * Set per transfer at request_payload.cin7_closeout_lot_confirmed.any_shipped_lot.
    */
   anyShippedLotApproved?: boolean;
+  /**
+   * Labels were built on the lots the FLOOR selected in ShipHero (request_payload.lot_selection_mode
+   * = 'floor', Weston-approved process 12/03, all transfers since 12/05). The CIN7 comment lot is then
+   * just the office's original note and is not authoritative: skip the comment-lot check. TR-00818
+   * (12/11): comment said 2609035A, floor selected + labelled + shipped 2606064A → held for nothing.
+   */
+  floorSelection?: boolean;
   coverageWhole: boolean | null;        // request_payload.coverage.whole, null if never computed
   lots: CloseoutLot[];                  // active fba_shipments rows
 }
@@ -106,6 +113,7 @@ export function decideCloseout(f: CloseoutFacts): CloseoutDecision {
   // Lot sanity: CIN7 line comments often name the lot ("lot 0426355"). If a lot is named and does
   // NOT match any shipped lot for that SKU, hold — TR-00699 (0426355 vs 0426354) is exactly this.
   for (const line of f.cin7Lines) {
+    if (f.floorSelection) break; // floor-selected lots are the labels; the comment is not authoritative
     // Hyphens are part of lot names (TN061526-N19). The old [A-Za-z0-9]{5,} stopped at the '-' and
     // held TR-00843 on "TN061526 vs TN061526-N19" — a mismatch that did not exist (2026-11-24).
     const named = [...String(line.comments ?? '').matchAll(/\blot\s*#?\s*([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/gi)]
@@ -229,6 +237,7 @@ export async function gatherCloseoutFacts(db: SupabaseClient, shToken: string, b
     shipheroLots: [...shipheroLotMap.values()],
     lotsConfirmed: bridgeRow.request_payload?.cin7_closeout_lot_confirmed?.lots ?? null,
     anyShippedLotApproved: bridgeRow.request_payload?.cin7_closeout_lot_confirmed?.any_shipped_lot === true,
+    floorSelection: bridgeRow.request_payload?.lot_selection_mode === 'floor',
     coverageWhole: bridgeRow.request_payload?.coverage?.whole ?? null,
     lots,
   };

@@ -31,11 +31,14 @@ function fakeDb(rows: any[]) {
   const updates: Array<{ id: string; patch: any }> = [];
   const q: any = {
     _rows: rows,
-    select() { return q; }, not() { return q; }, neq() { return q; }, order() { return q; },
+    calls: [] as string[],
+    select() { return q; }, not() { return q; }, neq() { return q; },
+    or(f: string) { q.calls.push('or:' + f); return q; },
+    order(c: string, o: any) { q.calls.push(`order:${c}:${o?.ascending}:${o?.nullsFirst}`); return q; },
     limit() { return Promise.resolve({ data: rows, error: null }); },
     update(patch: any) { return { eq: (_c: string, id: string) => { updates.push({ id, patch }); return Promise.resolve({ error: null }); } }; },
   };
-  return { db: { from: () => q } as any, updates };
+  return { db: { from: () => q } as any, updates, q };
 }
 const row = (o: any) => ({ id: 'r-' + Math.random().toString(36).slice(2, 6), cin7_transfer_number: 'CIN7-TR-00478', cin7_lot: 'L1', plan_id: 'wfA', status: 'plan_created', amazon_status: null, ...o });
 
@@ -70,8 +73,23 @@ async function main() {
     const { db, updates } = fakeDb(rows); const polled: string[] = [];
     const amazonGet = async (p: string) => { polled.push(p); if (p.endsWith('/inboundPlans/wfA')) return { status: 'SHIPPED', shipments: [{ shipmentId: 's1' }] }; return { status: 'IN_TRANSIT' }; };
     const r = await syncFbaAmazonStatus({ supabase: db, amazonGet, pauseMs: 0 });
-    ok('same status again -> unchanged, NO write', updates.length === 0 && r.unchanged === 1);
+    ok('same status again -> unchanged: only the last-checked stamp is written, never amazon_status', updates.length === 1 && !('amazon_status' in updates[0].patch) && 'amazon_status_updated_at' in updates[0].patch && r.unchanged === 1);
     ok('🔴 terminal rows (CLOSED/VOIDED) are skipped entirely — not polled', !polled.some((p) => p.includes('wfB') || p.includes('wfC')) && r.scanned === 1);
+  }
+  // 3b. 🔴 TR-00904 (12/14): queue = least-recently-checked first, NULL (never polled) included + first
+  {
+    const { db, q } = fakeDb([]);
+    await syncFbaAmazonStatus({ supabase: db, amazonGet: async () => ({}), pauseMs: 0 });
+    ok('🔴 rows ordered by amazon_status_updated_at ASC, nulls first (old plans are re-polled, not starved by the newest 60)', q.calls.includes('order:amazon_status_updated_at:true:true'));
+    ok('🔴 terminal statuses excluded IN the query, NULL statuses kept', q.calls.some((c: string) => c.startsWith('or:amazon_status.is.null,amazon_status.not.in.(') && c.includes('CLOSED')));
+  }
+  // 3c. time budget: stops before Vercel kills the function
+  {
+    const rows = [row({ id: 'a', plan_id: 'p1' }), row({ id: 'b', plan_id: 'p2' })];
+    const { db } = fakeDb(rows); const polled: string[] = [];
+    const amazonGet = async (p: string) => { polled.push(p); await new Promise((x) => setTimeout(x, 30)); return { status: 'ACTIVE', shipments: [] }; };
+    await syncFbaAmazonStatus({ supabase: db, amazonGet, pauseMs: 0, budgetMs: 10 });
+    ok('time budget: second plan not started once the budget is spent', polled.length === 1);
   }
   // 4. status progression IN_TRANSIT -> RECEIVING -> CLOSED gets written each time
   {
