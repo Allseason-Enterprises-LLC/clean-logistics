@@ -415,6 +415,22 @@ async function findCandidates(db: SupabaseClient): Promise<BridgeRow[]> {
     .limit(50);
   if (recent.error) throw new Error(`bridge query failed: ${recent.error.message}`);
 
+  // 🔴 2026-12-18 (TR-01159): `recent` is the newest 50 of the lookback window.
+  // With 72 rows in the window (63 parked on work orders), a row released by
+  // the WO poller (pending) sat at position 54 and was never seen; the
+  // `unresolved` query below only covers rows OLDER than the window. Every
+  // unresolved row inside the window must be a candidate too. Parked rows
+  // cost zero I/O (they skip on the WO gate); BATCH_SIZE still caps fires.
+  const recentUnresolved = await db
+    .from('cin7_transfer_shiphero_orders')
+    .select(SELECT_COLS)
+    .eq('status', 'synced')
+    .gte('synced_at', since)
+    .in('last_fba_handoff_status', [...STALE_ELIGIBLE_STATUSES])
+    .order('synced_at', { ascending: true })
+    .limit(500);
+  if (recentUnresolved.error) throw new Error(`bridge query (recent unresolved) failed: ${recentUnresolved.error.message}`);
+
   const unresolved = await db
     .from('cin7_transfer_shiphero_orders')
     .select(SELECT_COLS)
@@ -428,8 +444,12 @@ async function findCandidates(db: SupabaseClient): Promise<BridgeRow[]> {
     .limit(50);
   if (unresolved.error) throw new Error(`bridge query (unresolved) failed: ${unresolved.error.message}`);
 
+  // Released/failed rows first (they are the ones waiting on us), then the
+  // rest. Parked awaiting_work_order rows skip at zero cost wherever they sit.
+  const waitingOnUs = (r: any) => r.last_fba_handoff_status !== 'awaiting_work_order' && r.last_fba_handoff_status !== 'awaiting_listing';
   const seen = new Set<string>();
-  const all = [...(recent.data || []), ...(unresolved.data || [])].filter((r: any) => {
+  const merged = [...(recentUnresolved.data || []).filter(waitingOnUs), ...(recent.data || []), ...(recentUnresolved.data || []), ...(unresolved.data || [])];
+  const all = merged.filter((r: any) => {
     if (seen.has(r.id)) return false;
     seen.add(r.id);
     return true;

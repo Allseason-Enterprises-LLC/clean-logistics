@@ -20,6 +20,9 @@ ok('…restricted to unresolved-or-stale-eligible handoff statuses (never resolv
 ok('unresolved set covers the states a parked/released/failed row can be in', ['pending', 'awaiting_work_order', 'awaiting_listing', 'handoff_failed', 'dispatch_failed'].every((s) => (UNRESOLVED_HANDOFF_STATUSES as readonly string[]).includes(s)));
 ok('unresolved set does NOT include dispatched/handoff_ok (resolved rows must age out normally)', !['dispatched', 'handoff_ok', 'ok'].some((s) => (UNRESOLVED_HANDOFF_STATUSES as readonly string[]).includes(s)));
 ok('results are de-duplicated by row id before the FBA-destination filter', /seen\.has\(r\.id\)/.test(fn) && fn.indexOf('seen.has') < fn.indexOf('isFbaDestination'));
+// 2026-12-18 TR-01159: a released (pending) row at position 54 of 72 in-window rows was never seen.
+ok('🔴 IN-window unresolved rows get their own query (newest-50 window cannot hide a released row)', /\.gte\('synced_at', since\)\s*\.in\('last_fba_handoff_status', \[\.\.\.STALE_ELIGIBLE_STATUSES\]\)[\s\S]{0,80}\.limit\(500\)/.test(fn));
+ok('rows waiting on us (not parked) are ordered FIRST so BATCH_SIZE reaches them', /filter\(waitingOnUs\), \.\.\.\(recent\.data/.test(fn));
 ok('old-but-unresolved rows are logged by transfer number (visible in the ledger)', /unresolved FBA bridge\(s\) older than/.test(fn));
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURE(S)'}`);
