@@ -879,6 +879,18 @@ function isTerminalWo(s: string | null | undefined): boolean {
   return u === 'CANCELED' || u === 'CANCELLED' || u === 'CLOSED';
 }
 
+/**
+ * Loop breaker (TR-01244, 43 WOs in 27h). If this transfer already had 2+ work
+ * orders with the SAME reason superseded in the last 24h, the "now passes" verdict
+ * is not trustworthy (the live gate keeps disagreeing) — stop superseding and let
+ * the open WO stand. Pure.
+ */
+export function supersedeLooping(rp: any, wo: any, now = Date.now()): boolean {
+  const list: any[] = Array.isArray(rp?.superseded_work_orders) ? rp.superseded_work_orders : [];
+  const recent = list.filter((s) => s?.reason === wo?.reason && now - Date.parse(s?.superseded_at || '') < 24 * 3600e3);
+  return recent.length >= 2;
+}
+
 /** The system answered the WO's question itself → mark it superseded on the row, tell the floor once. */
 async function releaseSupersededWorkOrder(db: SupabaseClient, row: any, wo: any): Promise<void> {
   const nowIso = new Date().toISOString();
@@ -919,10 +931,17 @@ export async function livePreflight(db: SupabaseClient, row: any, opts: { dryRun
       // its only write is the same verified=false sku_master mapping the live path records.
       const { runPreflight } = await import('./fba-preflight');
       const all = [];
+      let unknown = false;
       for (const l of lines) {
         const facts = await gatherPreflightFacts({ shipheroToken: token, resolveAmazonSku: (s) => resolveMappingWith(db, s), hasPriorShipmentRow: (s) => hasPriorFbaShipmentRow(db, s, row.cin7_transfer_number), autoResolve: (s, bc) => autoResolveAmazonSku({ cin7Sku: s, shipheroBarcode: bc, db }) }, l.sku, l.quantity);
+        // TR-01244 (12/18–12/20, 43 WOs): a failed stock read left bulkLots undefined, the
+        // stock check silently passed, the dry run said "WO not needed", the row was
+        // released, and the live gate (stock read OK = 0) raised a NEW WO — every tick.
+        // A failed read is UNKNOWN, not "passes": the caller must not supersede on it.
+        if (facts.shipheroReadFailed || facts.stockReadFailed || !Array.isArray(facts.bulkLots)) unknown = true;
         all.push(...runPreflight(facts).blockers);
       }
+      if (unknown) return { gated: true, hold: 'retry', result: { ok: false, blockers: all, floor: [], marketing: [], retry: [] } } as PreflightGateResult;
       const merged = { ok: all.length === 0, blockers: all, floor: all.filter((b) => b.owner === 'floor'), marketing: all.filter((b) => b.owner === 'marketing'), retry: all.filter((b) => b.owner === 'retry') };
       return { gated: !merged.ok, result: merged, hold: merged.ok ? null : merged.retry.length ? 'retry' : merged.floor.length ? 'floor' : 'marketing' } as PreflightGateResult;
     }
@@ -1016,7 +1035,7 @@ export async function reconcileFbaHandoffs(
       //    required UPC), the WO is moot: re-run preflight; if it passes, release
       //    the row and tell the floor ONCE that the WO is no longer needed. Kit/
       //    assembly WOs are physical work and are never auto-released.
-      if (wo && wo.status !== 'COMPLETED' && !isTerminalWo(wo.status) && String(wo.reason || '').startsWith('preflight:') && deps?.preflight) {
+      if (wo && wo.status !== 'COMPLETED' && !isTerminalWo(wo.status) && String(wo.reason || '').startsWith('preflight:') && deps?.preflight && !supersedeLooping(row.request_payload, wo)) {
         const pf = await deps.preflight({ ...row, request_payload: { ...(row.request_payload ?? {}), work_order: undefined } }, { dryRun: true });
         if (pf && !pf.gated) {
           await releaseSupersededWorkOrder(db, row, wo);

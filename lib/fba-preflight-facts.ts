@@ -179,6 +179,7 @@ export async function gatherPreflightFacts(deps: GatherDeps, sku: string, quanti
     const allTotal = all.reduce((n, l) => n + l.availableQty, 0);
     facts.pickableUnits = Math.max(0, allTotal - bulkTotal);
   } catch (e: any) {
+    facts.stockReadFailed = true;
     console.warn(`[preflight] lot breakdown failed for ${sku} — not blocking on stock: ${e?.message || e}`);
   }
 

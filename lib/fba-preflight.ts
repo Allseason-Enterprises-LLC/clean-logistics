@@ -81,6 +81,8 @@ export interface PreflightFacts {
   /** Lot-tracked units in NON-pickable (bulk) bins, by lot — what FBA plans against.
    *  undefined = not read (don't block). */
   bulkLots?: Array<{ name: string; availableQty: number; expiresAt: string }>;
+  /** The stock read threw (e.g. ShipHero code:30). Stock is UNKNOWN — never evidence that a stock WO is moot. */
+  stockReadFailed?: boolean;
   /** Units sitting in pickable DTC bins (excluded from FBA planning) — so the
    *  WO can say where the stock actually is. */
   pickableUnits?: number;

@@ -59,6 +59,19 @@ const fakeDb: any = { from: () => ({ insert: async () => ({ error: null }) }) };
   ok('dry-run preflight includes autoResolve (else every -R1/unmapped SKU reads NO_AMAZON_MAPPING)', /if \(opts\.dryRun\)[\s\S]{0,900}autoResolve: \(s, bc\) => autoResolveAmazonSku/.test(rec));
   ok('canceled/closed WOs are not re-examined', rec.includes('!isTerminalWo(wo.status)'));
 
+  // TR-01244 (12/18–12/20): 43 stock WOs created + "superseded" in a loop.
+  ok('🔴 dry-run treats a failed/absent stock read as UNKNOWN (retry), never as "passes"', /stockReadFailed \|\| !Array\.isArray\(facts\.bulkLots\)\) unknown = true/.test(rec) && /if \(unknown\) return \{ gated: true, hold: 'retry'/.test(rec));
+  const facts = fs.readFileSync(path.join(__dirname, '../lib/fba-preflight-facts.ts'), 'utf8');
+  ok('lot-breakdown failure is recorded as stockReadFailed', /catch \(e: any\) \{\s*facts\.stockReadFailed = true;/.test(facts));
+  const { supersedeLooping } = await import('../lib/fba-reconciler');
+  const now = Date.parse('2026-12-20T02:00:00Z');
+  const s = (r: string, at: string) => ({ reason: r, superseded_at: at });
+  const wo = { reason: 'preflight:STOCK_NOT_IN_BULK' };
+  ok('🔴 loop breaker: 2 same-reason supersedes in 24h → stop superseding', supersedeLooping({ superseded_work_orders: [s(wo.reason, '2026-12-20T00:30:00Z'), s(wo.reason, '2026-12-20T01:30:00Z')] }, wo, now) === true);
+  ok('loop breaker: 1 recent supersede → still allowed', supersedeLooping({ superseded_work_orders: [s(wo.reason, '2026-12-20T01:30:00Z')] }, wo, now) === false);
+  ok('loop breaker: old (>24h) or different-reason supersedes do not count', supersedeLooping({ superseded_work_orders: [s(wo.reason, '2026-12-18T00:00:00Z'), s(wo.reason, '2026-12-18T01:00:00Z'), s('preflight:UPC_MISMATCH', '2026-12-20T01:00:00Z')] }, wo, now) === false);
+  ok('loop breaker wired into the supersede condition', rec.includes('!supersedeLooping(row.request_payload, wo)'));
+
   console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURE(S)'}`);
   if (fails) process.exitCode = 1;
 })();
