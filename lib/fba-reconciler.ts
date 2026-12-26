@@ -444,11 +444,25 @@ async function findCandidates(db: SupabaseClient): Promise<BridgeRow[]> {
     .limit(50);
   if (unresolved.error) throw new Error(`bridge query (unresolved) failed: ${unresolved.error.message}`);
 
+  // 2026-12-26 (TR-01192): the limit(50) above hid released rows too. 79 rows
+  // were older than the window, 65 of them parked on work orders; eight rows
+  // released that morning (TR-01186..01193) sat at positions 50-57. Released /
+  // failed rows get their own query so parked rows can never crowd them out.
+  const oldWaitingOnUs = await db
+    .from('cin7_transfer_shiphero_orders')
+    .select(SELECT_COLS)
+    .eq('status', 'synced')
+    .lt('synced_at', since)
+    .in('last_fba_handoff_status', STALE_ELIGIBLE_STATUSES.filter((s) => s !== 'awaiting_work_order' && s !== 'awaiting_listing'))
+    .order('synced_at', { ascending: true })
+    .limit(500);
+  if (oldWaitingOnUs.error) throw new Error(`bridge query (old waiting-on-us) failed: ${oldWaitingOnUs.error.message}`);
+
   // Released/failed rows first (they are the ones waiting on us), then the
   // rest. Parked awaiting_work_order rows skip at zero cost wherever they sit.
   const waitingOnUs = (r: any) => r.last_fba_handoff_status !== 'awaiting_work_order' && r.last_fba_handoff_status !== 'awaiting_listing';
   const seen = new Set<string>();
-  const merged = [...(recentUnresolved.data || []).filter(waitingOnUs), ...(recent.data || []), ...(recentUnresolved.data || []), ...(unresolved.data || [])];
+  const merged = [...(oldWaitingOnUs.data || []), ...(recentUnresolved.data || []).filter(waitingOnUs), ...(recent.data || []), ...(recentUnresolved.data || []), ...(unresolved.data || [])];
   const all = merged.filter((r: any) => {
     if (seen.has(r.id)) return false;
     seen.add(r.id);

@@ -23,6 +23,9 @@ ok('results are de-duplicated by row id before the FBA-destination filter', /see
 // 2026-12-18 TR-01159: a released (pending) row at position 54 of 72 in-window rows was never seen.
 ok('🔴 IN-window unresolved rows get their own query (newest-50 window cannot hide a released row)', /\.gte\('synced_at', since\)\s*\.in\('last_fba_handoff_status', \[\.\.\.STALE_ELIGIBLE_STATUSES\]\)[\s\S]{0,80}\.limit\(500\)/.test(fn));
 ok('rows waiting on us (not parked) are ordered FIRST so BATCH_SIZE reaches them', /filter\(waitingOnUs\), \.\.\.\(recent\.data/.test(fn));
+// 2026-12-26 TR-01192: released rows OLDER than the window sat behind 50 parked ones.
+ok('🔴 OLD released/failed rows get their own query, parked statuses excluded, limit 500', /\.lt\('synced_at', since\)\s*\.in\('last_fba_handoff_status', STALE_ELIGIBLE_STATUSES\.filter\([^\n]*awaiting_work_order[^\n]*awaiting_listing[^\n]*\)\)[\s\S]{0,80}\.limit\(500\)/.test(fn));
+ok('old released rows are merged first', /merged = \[\.\.\.\(oldWaitingOnUs\.data/.test(fn));
 ok('old-but-unresolved rows are logged by transfer number (visible in the ledger)', /unresolved FBA bridge\(s\) older than/.test(fn));
 
 console.log(`\n${fails === 0 ? 'ALL PASS' : fails + ' FAILURE(S)'}`);
