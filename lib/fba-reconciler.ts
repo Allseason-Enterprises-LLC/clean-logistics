@@ -357,10 +357,18 @@ export const STALE_UNRESOLVED_DAYS = 30;
 /** Terminal-but-unshipped statuses that also age out (TR-00331: WO cancelled → work_order_failed, still re-queried every tick). */
 export const STALE_ELIGIBLE_STATUSES: readonly string[] = [...UNRESOLVED_HANDOFF_STATUSES, 'work_order_failed', 'voided_by_user'];
 
-export function isStaleUnresolved(row: { synced_at: string | null; last_fba_handoff_status: string | null }, now = Date.now()): boolean {
+export function isStaleUnresolved(row: { synced_at: string | null; last_fba_handoff_status: string | null; request_payload?: any }, now = Date.now()): boolean {
   if (!row.synced_at) return false;
   if (!STALE_ELIGIBLE_STATUSES.includes(String(row.last_fba_handoff_status))) return false;
-  return now - new Date(row.synced_at).getTime() > STALE_UNRESOLVED_DAYS * 24 * 3600 * 1000;
+  // 2026-12-28 (TR-00911): age counts from the floor's last completed work order,
+  // not only the sync. WO 191550 was completed on day 36; the row was released,
+  // the floor was promised labels, and it was retired silently 34 minutes later.
+  // Only a COMPLETED work order counts: one we merely raised is not floor activity.
+  const wo = row.request_payload?.work_order;
+  const completed = wo?.status === 'COMPLETED' ? Date.parse(wo.completed_at || '') : NaN;
+  const synced = new Date(row.synced_at).getTime();
+  const since = Number.isFinite(completed) ? Math.max(synced, completed) : synced;
+  return now - since > STALE_UNRESOLVED_DAYS * 24 * 3600 * 1000;
 }
 
 async function retireStaleRows(db: SupabaseClient, rows: BridgeRow[]): Promise<BridgeRow[]> {

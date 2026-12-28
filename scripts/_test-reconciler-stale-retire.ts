@@ -20,6 +20,12 @@ ok('work_order_failed (WO cancelled, TR-00331 after 10/28) ages out too', isStal
 ok('resolved rows are never retired, however old', !isStaleUnresolved({ synced_at: d(400), last_fba_handoff_status: 'dispatched' }, NOW) && !isStaleUnresolved({ synced_at: d(400), last_fba_handoff_status: 'stale_retired' }, NOW));
 ok('missing synced_at is never retired', !isStaleUnresolved({ synced_at: null, last_fba_handoff_status: 'pending' }, NOW));
 
+const wo = (status: string, completed_at: string | null) => ({ work_order: { ids: ['191550'], status, completed_at, created_at: d(1) } });
+ok('🔴 TR-00911: synced 36d ago, work order completed today is NOT stale', !isStaleUnresolved({ synced_at: d(36), last_fba_handoff_status: 'pending', request_payload: wo('COMPLETED', d(0)) }, NOW));
+ok('work order completed > 30 days ago still ages out', isStaleUnresolved({ synced_at: d(80), last_fba_handoff_status: 'pending', request_payload: wo('COMPLETED', d(31)) }, NOW));
+ok('an open or cancelled work order does not keep an old row alive (TR-00331)', isStaleUnresolved({ synced_at: d(80), last_fba_handoff_status: 'awaiting_work_order', request_payload: wo('IN_PROGRESS', null) }, NOW) && isStaleUnresolved({ synced_at: d(80), last_fba_handoff_status: 'work_order_failed', request_payload: wo('CANCELED', d(0)) }, NOW));
+ok('completed work order with no/invalid date falls back to sync age', isStaleUnresolved({ synced_at: d(80), last_fba_handoff_status: 'pending', request_payload: wo('COMPLETED', null) }, NOW));
+
 const src = fs.readFileSync(path.join(__dirname, '../lib/fba-reconciler.ts'), 'utf8');
 ok('unresolved query selects STALE_ELIGIBLE statuses so work_order_failed rows reach the retire step', /\.lt\('synced_at', since\)[\s\S]{0,400}\.in\('last_fba_handoff_status', \[\.\.\.STALE_ELIGIBLE_STATUSES\]\)/.test(src));
 ok('🔴 findCandidates passes its result through retireStaleRows (retire BEFORE preflight/fire)', /return retireStaleRows\(db, all\.filter/.test(src));
